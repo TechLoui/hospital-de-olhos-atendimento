@@ -1,70 +1,226 @@
-import { currentUser, getVisibleConversations, can } from './operations.js';
-import { icon, icon3d, esc, avatar, badge, selectOptions, pageHead, fmtTime, wizardForm } from './ui.js';
 
-const statuses = { active: ['Em atendimento','blue'], queued: ['Na fila','amber'], closed: ['Encerrado','gray'] };
-const statusBadge = status => badge(...(statuses[status] ?? statuses.queued));
-const lastMessage = c => c.messages.at(-1)?.text ?? 'Novo atendimento';
-const sortConversations = (a,b) => new Date(b.messages.at(-1)?.at ?? b.createdAt) - new Date(a.messages.at(-1)?.at ?? a.createdAt);
+import { currentUser, getVisibleConversations, can } from './operations.js';
+import { icon, icon3d, esc, avatar, badge, selectOptions, pageHead, fmtDate, fmtTime, wizardForm } from './ui.js';
+
+const statuses = { active: ['Em atendimento', 'blue'], queued: ['Na fila', 'amber'], closed: ['Encerrado', 'gray'] };
+const tabs = [['all', 'Todos'], ['queued', 'Fila'], ['active', 'Em curso'], ['closed', 'Encerrados']];
 const deliveryLabels = {
-  pending: 'Na fila de envio',
-  sending: 'Enviando',
-  accepted: 'Aceita pelo WhatsApp',
-  sent: 'Enviada',
-  delivered: 'Entregue',
-  read: 'Lida',
-  failed: 'Falha no envio',
-  unknown: 'Envio não confirmado',
+  pending: ['clock', 'Na fila de envio'],
+  sending: ['clock', 'Enviando'],
+  accepted: ['check', 'Aceita pelo WhatsApp'],
+  sent: ['check', 'Enviada'],
+  delivered: ['check-double', 'Entregue'],
+  read: ['check-double', 'Lida'],
+  failed: ['info', 'Falha no envio'],
+  unknown: ['info', 'Envio não confirmado'],
 };
+const day = 86_400_000;
+const dayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', dateStyle: 'short' });
+const dayLabel = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: 'numeric', month: 'long' });
+const compactDate = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: 'numeric', month: 'short' });
+const count = new Intl.NumberFormat('pt-BR');
+
+const statusBadge = (status) => badge(...(statuses[status] ?? ['—', 'gray']));
+const latestMessage = (conversation) => conversation.messages?.at(-1);
+const latestText = (conversation) => latestMessage(conversation)?.text ?? 'Novo atendimento';
+const latestAt = (conversation) => latestMessage(conversation)?.at ?? conversation.createdAt;
+
+function normalized(value = '') {
+  return String(value ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase('pt-BR').trim();
+}
+
+function matchesSearch(conversation, query) {
+  if (!query) return true;
+  const queryDigits = query.replace(/\D/g, '');
+  if (queryDigits && /^[+\d().\s-]+$/.test(query) && String(conversation.phone ?? '').replace(/\D/g, '').includes(queryDigits)) {
+    return true;
+  }
+  return [conversation.name, conversation.phone, latestText(conversation)].some((value) => normalized(value).includes(query));
+}
+
+function entryTime(value, today) {
+  const time = new Date(value);
+  return Number.isNaN(time.valueOf()) ? '—' : dayKey.format(time) === today ? fmtTime(value) : compactDate.format(time);
+}
+
+function listItem(conversation, selected, department, tab, today) {
+  const at = tab === 'queued' ? conversation.queuedAt ?? conversation.createdAt : latestAt(conversation);
+  const status = statuses[conversation.status]?.[0] ?? '';
+  return `<li>
+    <button type="button" class="conversation-item${conversation.id === selected?.id ? ' selected' : ''}"
+      data-action="conversation" data-id="${esc(conversation.id)}" data-status="${esc(conversation.status)}"
+      aria-pressed="${conversation.id === selected?.id}">
+      <span class="inbox-contact-avatar">${avatar(conversation.name, 38)}</span>
+      <span class="conversation-line">
+        <span class="inbox-contact-top">
+          <strong>${esc(conversation.name)}</strong>
+          <time datetime="${esc(at)}" title="${esc(fmtDate(at))}">${esc(entryTime(at, today))}</time>
+        </span>
+        <small>${esc(latestText(conversation))}</small>
+        <span class="inbox-contact-meta">
+          <span class="mini-dept">${esc(department)}</span>
+          ${tab === 'all' && status ? `<span class="inbox-row-status"><i></i>${esc(status)}</span>` : ''}
+        </span>
+      </span>
+    </button>
+  </li>`;
+}
+
+function inboxList({ actor, state, view, matches, scoped, tab, selected, departmentName, today }) {
+  const counts = { all: scoped.length, queued: 0, active: 0, closed: 0 };
+  for (const item of scoped) if (Object.hasOwn(statuses, item.status)) counts[item.status]++;
+  const departments = state.departments.filter((department) =>
+    actor?.role === 'admin' || actor?.departmentIds.includes(department.id));
+  const filtersActive = Boolean(view.query?.trim() || view.department);
+  const emptyMessage = filtersActive ? 'Altere a busca ou o departamento para ver mais conversas.' :
+    tab === 'queued' ? 'As conversas que aguardam atribuição aparecem aqui.' : 'As conversas disponíveis para o seu perfil aparecem aqui.';
+  return `<aside class="inbox-list" aria-labelledby="inbox-conversations-title">
+    <div class="inbox-list-head">
+      <h2 id="inbox-conversations-title">Conversas</h2>
+      <span class="count-pill" aria-label="${count.format(matches.length)} conversas">${count.format(matches.length)}</span>
+    </div>
+    <div class="inbox-filters">
+      <label class="search-box">${icon('search', 17)}<input data-action="inbox-search" aria-label="Buscar conversa" type="search"
+        autocomplete="off" placeholder="Nome, telefone ou mensagem" value="${esc(view.query ?? '')}"></label>
+      <div class="inbox-tabs" role="group" aria-label="Status da conversa">
+        ${tabs.map(([key, label]) => `<button type="button" class="${tab === key ? 'is-active' : ''}" data-action="inbox-tab"
+          data-id="${key}" aria-pressed="${tab === key}" aria-label="${label}, ${count.format(counts[key])} conversas">
+          ${label}${key === 'queued' && counts[key] ? `<span class="inbox-tab-count" aria-hidden="true">${count.format(counts[key])}</span>` : ''}
+        </button>`).join('')}
+      </div>
+      <label class="inbox-dept-filter">${icon('building', 16)}
+        <select data-action="inbox-department" aria-label="Filtrar por departamento">
+          ${selectOptions([['', 'Todos os departamentos'], ...departments.map(({ id, name }) => [id, name])], view.department)}
+        </select>${icon('chevron-down', 14)}
+      </label>
+    </div>
+    ${matches.length ? `<ul class="conversation-list" aria-label="${tab === 'queued' ? 'Fila em ordem de chegada' : 'Conversas neste filtro'}">
+      ${matches.map((conversation) => listItem(conversation, selected, departmentName(conversation.departmentId), tab, today)).join('')}
+    </ul>` : `<div class="conversation-list inbox-no-results" role="status">
+      <span>${icon(filtersActive ? 'search-off' : 'inbox', 22)}</span>
+      <strong>${filtersActive ? 'Nenhum resultado' : 'Nenhuma conversa neste filtro'}</strong><p>${emptyMessage}</p>
+    </div>`}
+  </aside>`;
+}
+
+function chatMessages(conversation, today, yesterday) {
+  let previousDay = '';
+  return conversation.messages.map((message) => {
+    const timestamp = new Date(message.at);
+    const key = Number.isNaN(timestamp.valueOf()) ? '' : dayKey.format(timestamp);
+    const dateSeparator = key && key !== previousDay
+      ? `<p class="chat-date">${key === today ? 'Hoje' : key === yesterday ? 'Ontem' : dayLabel.format(timestamp)}</p>` : '';
+    previousDay = key;
+    if (message.from === 'system') return `${dateSeparator}<p class="chat-notice chat-event">
+      ${icon('info', 14)} <span>${esc(message.text)}</span>
+    </p>`;
+    const outgoing = message.from === 'agent';
+    const delivery = deliveryLabels[message.deliveryStatus];
+    return `${dateSeparator}<div class="chat-row chat-${outgoing ? 'agent' : 'patient'}">
+      <div class="chat-bubble"><p><span class="sr-only">${outgoing ? 'Equipe: ' : 'Contato: '}</span>${esc(message.text)}</p>
+        <div class="chat-meta">
+          <time datetime="${esc(message.at)}">${fmtTime(message.at)}</time>
+          ${delivery ? `<span class="chat-delivery" data-delivery="${esc(message.deliveryStatus)}" title="${esc(delivery[1])}">
+            ${icon(delivery[0], 13)}<span>${esc(delivery[1])}</span></span>` : ''}
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function replyNotice({ conversation, canOperate, whatsapp, atCapacity, mayClaim }) {
+  if (conversation.status === 'closed') return ['lock', 'Este atendimento foi encerrado.'];
+  if (conversation.status === 'queued') {
+    if (atCapacity) return ['clock', 'Seu limite de atendimentos simultâneos foi atingido.'];
+    if (mayClaim) return ['clock', 'Assuma o atendimento para começar a responder.'];
+    return ['clock', 'A conversa está na fila do departamento.'];
+  }
+  if (canOperate && whatsapp) return ['timer', 'A janela de 24 horas fechou. Você poderá responder quando o contato enviar outra mensagem.'];
+  return ['lock', 'O atendente responsável pode responder.'];
+}
+
+function inboxConversation({ state, actor, selected, visible, departmentName, today, yesterday }) {
+  const canOperate = can(state, 'operate') && selected.status === 'active' && (actor.role !== 'agent' || selected.agentId === actor.id);
+  const eligible = selected.status === 'queued' && actor.role !== 'admin' && actor.status === 'available'
+    && actor.departmentIds.includes(selected.departmentId);
+  const capacity = state.settings.routing === 'fifo' ? 1 : Math.min(actor.capacity ?? state.settings.capacity, state.settings.capacity);
+  const atCapacity = eligible && visible.filter((item) => item.status === 'active' && item.agentId === actor.id).length >= capacity;
+  const mayClaim = eligible && !atCapacity;
+  const whatsapp = selected.channel === 'whatsapp';
+  const canReply = canOperate && (!whatsapp || Date.now() - new Date(selected.lastInboundAt).valueOf() < day);
+  const owner = state.users.find((user) => user.id === selected.agentId);
+  const reason = state.categories.find((category) => category.id === selected.categoryId);
+  const [noticeIcon, notice] = replyNotice({ conversation: selected, canOperate, whatsapp, atCapacity, mayClaim });
+  return `<article class="conversation-view" aria-labelledby="inbox-contact-title">
+    <header class="conversation-head">
+      <button type="button" class="icon-button inbox-back" data-action="inbox-back" aria-label="Voltar à lista de conversas">${icon('arrow-left', 19)}</button>
+      ${avatar(selected.name, 40)}
+      <div class="conversation-title">
+        <h2 id="inbox-contact-title" tabindex="-1">${esc(selected.name)}</h2>
+        ${selected.phone || whatsapp ? `<span class="inbox-contact-channel">
+          ${icon(whatsapp ? 'whatsapp' : 'phone', 14)} ${esc(selected.phone || 'WhatsApp Business')}
+        </span>` : ''}
+      </div>
+      <div class="conversation-actions">
+        ${canOperate ? `<button type="button" class="btn btn-secondary" data-action="modal" data-modal="transfer"
+          aria-label="Transferir atendimento" title="Transferir atendimento" data-id="${esc(selected.id)}">${icon('transfer', 17)}<span>Transferir</span></button>
+        <button type="button" class="btn btn-primary" data-action="modal" data-modal="close"
+          aria-label="Encerrar atendimento" title="Encerrar atendimento" data-id="${esc(selected.id)}">${icon('check', 17)}<span>Encerrar</span></button>` : ''}
+        ${mayClaim ? `<button type="button" class="btn btn-primary" data-action="claim" data-id="${esc(selected.id)}">${icon('user-round-check', 17)} Assumir</button>` : ''}
+      </div>
+    </header>
+    <div class="conversation-context">
+      ${statusBadge(selected.status)}
+      <span>${icon('building', 14)}${esc(departmentName(selected.departmentId))}</span>
+      ${owner ? `<span>${icon('headset', 14)}${esc(owner.name)}</span>` : ''}
+    </div>
+    <div class="chat-history" id="chat-history" role="log" aria-label="Histórico da conversa" tabindex="0">
+      ${chatMessages(selected, today, yesterday)}
+      ${selected.status === 'closed' ? `<p class="chat-notice chat-event">${icon('check-circle', 15)}
+        <span>${esc(reason?.name ?? 'Encerrado')}${selected.notes ? ' · ' + esc(selected.notes) : ''}</span></p>` : ''}
+    </div>
+    ${canReply ? `<form class="chat-composer" data-form="reply">
+      <input type="hidden" name="id" value="${esc(selected.id)}"><label class="sr-only" for="message">Mensagem</label>
+      <input id="message" name="text" required maxlength="2000" autocomplete="off" placeholder="Digite sua mensagem…">
+      <button type="submit" class="btn btn-primary" aria-label="Enviar mensagem">${icon('send', 18)}<span>Enviar</span></button>
+    </form>` : `<div class="chat-readonly">${icon(noticeIcon, 17)}<span>${notice}</span></div>`}
+  </article>`;
+}
 
 export function renderInbox(state, view) {
   const actor = currentUser(state);
-  const visible = getVisibleConversations(state).slice().sort(sortConversations);
-  const tab = view.tab || 'all';
-  const term = (view.query || '').trim().toLocaleLowerCase('pt-BR');
-  const matches = visible.filter(c => (tab === 'all' || c.status === tab)
-    && (!view.department || c.departmentId === view.department)
-    && (!term || [c.name,c.phone,lastMessage(c)].some(value => String(value || '').toLocaleLowerCase('pt-BR').includes(term))));
-  const selected = matches.find(c => c.id === view.selected) ?? (!view.selected ? matches[0] : null);
-  const deptName = id => state.departments.find(d => d.id === id)?.name ?? 'Sem departamento';
-  const canOperate = selected && can(state,'operate') && selected.status === 'active'
-    && (actor.role !== 'agent' || selected.agentId === actor.id);
-  const mayClaim = selected?.status === 'queued' && actor.role !== 'admin' && actor.status === 'available'
-    && actor.departmentIds.includes(selected.departmentId);
-  const whatsapp = selected?.channel === 'whatsapp';
-  const canReply = canOperate && (!whatsapp || Date.now() - new Date(selected.lastInboundAt).valueOf() < 86400000);
-  const tabs = [['all','Todos'],['queued','Fila'],['active','Em curso'],['closed','Encerrados']];
-  return `${pageHead('OPERAÇÃO','Caixa de entrada','Acompanhe a fila e converse com os contatos do hospital.',state.mode !== 'production' && can(state,'simulate') ?
-    `<button class="btn btn-primary" data-action="modal" data-modal="simulate">${icon('plus',18)} Simular atendimento</button>` : '')}
-    <section class="inbox-layout panel ${view.selected && selected ? 'inbox-mobile-open' : ''}" aria-label="Caixa de entrada">
-      <aside class="inbox-list">
-        <div class="inbox-list-head"><h2>Conversas</h2><span class="count-pill">${visible.length}</span></div>
-        <label class="search-box">${icon('search',17)}<input data-action="inbox-search" aria-label="Buscar conversa" type="search" placeholder="Buscar por nome ou telefone" value="${esc(view.query || '')}"></label>
-        <div class="inbox-tabs" aria-label="Status da conversa">${tabs.map(([key,label]) => `<button class="${tab === key ? 'is-active' : ''}" data-action="inbox-tab" data-id="${key}" aria-pressed="${tab === key}">${label}</button>`).join('')}</div>
-        <label class="inbox-dept-filter">${icon('filter',16)}<select data-action="inbox-department" aria-label="Filtrar por departamento">${selectOptions([['','Todos os departamentos'],...state.departments.filter(d => actor.role === 'admin' || actor.departmentIds.includes(d.id)).map(d => [d.id,d.name])],view.department)}</select></label>
-        <div class="conversation-list">${matches.length ? matches.map(c => `<button class="conversation-item ${c.id === selected?.id ? 'selected' : ''}" data-action="conversation" data-id="${esc(c.id)}" aria-pressed="${c.id === selected?.id}">
-          ${avatar(c.name,40)}<span class="conversation-line"><span><strong>${esc(c.name)}</strong><time>${fmtTime(c.messages.at(-1)?.at ?? c.createdAt)}</time></span><small>${esc(lastMessage(c))}</small><span class="mini-dept">${esc(deptName(c.departmentId))}</span></span>
-        </button>`).join('') : '<p class="small-empty">Nenhuma conversa encontrada.</p>'}</div>
-      </aside>
-      ${selected ? `<article class="conversation-view" aria-label="Conversa selecionada">
-        <header class="conversation-head">
-          <button class="icon-button inbox-back" data-action="inbox-back" aria-label="Voltar à lista">${icon('arrow',18)}</button>
-          ${avatar(selected.name,42)}<div class="conversation-title"><h2>${esc(selected.name)}</h2><span>${selected.phone ? esc(selected.phone) + ' · ' : ''}${esc(deptName(selected.departmentId))}</span></div>
-          <div class="conversation-actions">
-            ${canOperate ? `<button class="btn btn-secondary" data-action="modal" data-modal="transfer" aria-label="Transferir atendimento" data-id="${esc(selected.id)}">${icon('transfer',17)} <span>Transferir</span></button><button class="btn btn-primary" data-action="modal" data-modal="close" aria-label="Encerrar atendimento" data-id="${esc(selected.id)}">${icon('check',17)} <span>Encerrar</span></button>` : ''}
-            ${mayClaim ? `<button class="btn btn-primary" data-action="claim" data-id="${esc(selected.id)}">${icon('check',17)} Assumir</button>` : ''}
-            ${!canOperate && !mayClaim ? statusBadge(selected.status) : ''}
-          </div>
-        </header>
-        <div class="chat-history" id="chat-history" role="log" aria-label="Histórico da conversa">
-          ${whatsapp ? `<p class="chat-notice">${icon('whatsapp',16)} WhatsApp Business</p>` : ''}
-          ${selected.messages.map(m => `<div class="chat-row chat-${['system','agent','patient'].includes(m.from) ? m.from : 'system'}"><div class="chat-bubble"><p>${esc(m.text)}</p><time>${fmtTime(m.at)}${deliveryLabels[m.deliveryStatus] ? ' · ' + deliveryLabels[m.deliveryStatus] : ''}</time></div></div>`).join('')}
-          ${selected.status === 'queued' ? `<p class="chat-notice">${icon('clock',16)} Aguardando capacidade no departamento.</p>` : ''}
-          ${selected.status === 'closed' ? `<p class="chat-notice">${icon('check-circle',16)} Encerrado · ${esc(state.categories.find(c => c.id === selected.categoryId)?.name ?? 'Sem categoria')}${selected.notes ? ' · ' + esc(selected.notes) : ''}</p>` : ''}
-        </div>
-        ${canReply ? `<form class="chat-composer" data-form="reply"><input type="hidden" name="id" value="${esc(selected.id)}"><label class="sr-only" for="message">Mensagem</label><input id="message" name="text" required maxlength="2000" autocomplete="off" placeholder="Digite sua mensagem…"><button class="btn btn-primary" aria-label="Enviar mensagem">${icon('send',18)} <span>Enviar</span></button></form>` :
-          `<div class="chat-readonly">${icon('lock',16)} ${selected.status === 'closed' ? 'Este atendimento foi encerrado.' : selected.status === 'queued' ? 'Aguarde a atribuição para responder.' : canOperate && whatsapp ? 'A janela de 24 horas fechou. Uma nova mensagem do contato permite responder.' : 'O atendente responsável pode responder.'}</div>`}
-      </article>` : `<article class="inbox-empty empty-state">${icon3d('message', 72, 'inbox')}<h2>Selecione uma conversa</h2><p>O histórico e as ações do atendimento aparecem aqui.</p></article>`}
-    </section>`;
+  const visible = getVisibleConversations(state).sort((left, right) => Date.parse(latestAt(right)) - Date.parse(latestAt(left)));
+  const tab = tabs.some(([key]) => key === view.tab) ? view.tab : 'all';
+  const query = normalized(view.query);
+  const scoped = visible.filter((conversation) =>
+    (!view.department || conversation.departmentId === view.department) && matchesSearch(conversation, query));
+  const matches = scoped.filter((conversation) => tab === 'all' || conversation.status === tab);
+  if (tab === 'queued') {
+    matches.sort((left, right) => Date.parse(left.queuedAt ?? left.createdAt) - Date.parse(right.queuedAt ?? right.createdAt));
+  }
+  const selected = matches.find((conversation) => conversation.id === view.selected)
+    ?? (state.mode !== 'production' && !view.selected ? matches[0] : undefined);
+  const departmentName = (id) => state.departments.find((department) => department.id === id)?.name ?? 'Sem departamento';
+  const now = Date.now();
+  const today = dayKey.format(now);
+  const yesterday = dayKey.format(now - day);
+  const actions = state.mode !== 'production' && can(state, 'simulate')
+    ? `<button type="button" class="btn btn-primary" data-action="modal" data-modal="simulate">${icon('plus', 18)} Simular atendimento</button>` : '';
+  const description = actor?.role === 'agent'
+    ? 'Responda aos seus contatos e acompanhe a fila dos seus departamentos.'
+    : 'Acompanhe as filas e converse com os contatos do hospital.';
+  return `<div class="lente-inbox-page">
+    ${pageHead('OPERAÇÃO', 'Caixa de entrada', description, actions)}
+    <section class="inbox-layout panel${view.selected && selected ? ' inbox-mobile-open' : ''}" aria-label="Conversas e atendimento">
+      ${inboxList({ actor, state, view, matches, scoped, tab, selected, departmentName, today })}
+      ${selected ? inboxConversation({ state, actor, selected, visible, departmentName, today, yesterday })
+        : `<article class="inbox-empty empty-state">
+          ${icon3d('message', 75, 'message-square')}
+          <h2>${matches.length ? 'Selecione uma conversa' : 'Sem conversas para exibir'}</h2>
+          <p>${matches.length ? 'Escolha um contato da lista para ver o histórico e as ações do atendimento.' : 'A lista mostra as conversas disponíveis para os filtros selecionados.'}</p>
+        </article>`}
+    </section>
+  </div>`;
 }
 
 const title = (label, copy) => `<div class="dialog-head"><div><h2 id="dialog-title">${label}</h2><p>${copy}</p></div><button type="button" class="icon-button" data-action="close-modal" aria-label="Fechar">${icon('x',20)}</button></div>`;

@@ -1,5 +1,5 @@
 import { can, getMetrics, getVisibleLeads } from './operations.js';
-import { avatar, badge, esc, fmtDate, icon, icon3d, selectOptions, wizardForm } from './ui.js';
+import { avatar, badge, esc, fmtDate, icon, selectOptions, wizardForm } from './ui.js';
 
 const roles = {
   admin: ['Administrador', 'purple', 'shield', 'Gerencia acessos, fluxos, canais e configurações da operação.'],
@@ -24,10 +24,12 @@ const roleOptions = Object.entries(roles).map(([value, [label]]) => [value, labe
 const presenceOptions = Object.entries(presence).map(([value, [label]]) => [value, label]);
 const leadOptions = Object.entries(leadStatus).map(([value, [label]]) => [value, label]);
 const yesNo = [['true', 'Ativo'], ['false', 'Inativo']];
-const metricIllustrations = {
-  users: 'users', 'check-circle': 'check', shield: 'shield', leads: 'chart',
-  clock: 'clock', inbox: 'message', activity: 'chart',
+const adminGlyphs = {
+  team: 'users', roles: 'shield', departments: 'building', flow: 'flow', categories: 'tag',
+  leads: 'leads', reports: 'chart', whatsapp: 'whatsapp', settings: 'settings', audit: 'audit',
 };
+const auditDay = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'America/Sao_Paulo' });
+const auditHour = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' });
 
 function button(label, glyph, attributes, primary = false) {
   return `<button type="button" class="btn ${primary ? 'btn-primary' : 'btn-secondary'}" ${attributes}>${icon(glyph, 16)} ${label}</button>`;
@@ -58,9 +60,7 @@ function panel(title, description, content, action = '', kind = '') {
 }
 
 function table(headers, rows, emptyText) {
-  if (!rows.length) return `<div class="admin-empty empty-state">
-    <span class="admin-empty-art">${icon3d('message', 42, 'inbox')}</span><p>${emptyText}</p>
-  </div>`;
+  if (!rows.length) return emptyState('inbox', emptyText);
   return `<div class="table-wrap admin-table-wrap"><table class="data-table admin-data-table" role="table">
     <thead role="rowgroup"><tr role="row">${headers.map((label) => `<th scope="col" role="columnheader">${label}</th>`).join('')}</tr></thead>
     <tbody role="rowgroup">${rows.map((cells) => `<tr role="row">${cells.map((cell, index) =>
@@ -69,7 +69,66 @@ function table(headers, rows, emptyText) {
 }
 
 function person(name, detail, photo) {
-  return `<div class="admin-person">${avatar(name, 36, photo)}<div><strong>${esc(name)}</strong><small>${esc(detail)}</small></div></div>`;
+  return `<div class="admin-person">${avatar(name, 34, photo)}<div><strong>${esc(name)}</strong>${detail ? `<small>${esc(detail)}</small>` : ''}</div></div>`;
+}
+
+function emptyState(glyph, title, description = '', action = '') {
+  return `<div class="admin-empty empty-state">
+    <span class="admin-empty-art">${icon(glyph, 23)}</span>
+    <h3>${esc(title)}</h3>
+    ${description ? `<p>${esc(description)}</p>` : ''}
+    ${action}
+  </div>`;
+}
+
+const normalizeSearch = (value) => String(value ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('pt-BR');
+
+function matchesSearch(query, fields) {
+  const terms = normalizeSearch(query).trim().split(/\s+/).filter(Boolean);
+  if (!terms.length) return true;
+  const text = normalizeSearch(fields.filter(Boolean).join(' '));
+  return terms.every((term) => text.includes(term));
+}
+
+function filterSearch(label, placeholder, value) {
+  return `<label class="admin-filter-field admin-filter-search">
+    <span>${label}</span>
+    <span class="admin-filter-input">${icon('search', 17)}<input type="search" data-admin-filter="query"
+      value="${esc(value ?? '')}" placeholder="${esc(placeholder)}" autocomplete="off" maxlength="150"></span>
+  </label>`;
+}
+
+function filterSelect(key, label, options, value) {
+  return `<label class="admin-filter-field"><span>${label}</span><select data-admin-filter="${key}">
+    ${selectOptions(options, value ?? '')}</select></label>`;
+}
+
+function filterDepartments(state, selected) {
+  return filterSelect('department', 'Departamento', [['', 'Todos'], ...state.departments.map(({ id, name }) => [id, name])], selected);
+}
+
+function filterToolbar(controls, status) {
+  return `<div class="admin-filter-toolbar" role="group" aria-label="Filtros">
+    <div class="admin-filter-controls">${controls}</div>
+    <div class="admin-filter-meta">
+      <p data-admin-filter-status role="status">${esc(status)}</p>
+      <button type="button" class="admin-filter-reset" data-action="reset-admin-filters">Limpar filtros</button>
+    </div>
+  </div>`;
+}
+
+function filterResults(status, content) {
+  return `<div class="admin-filter-results" data-admin-filter-results data-admin-filter-status="${esc(status)}">${content}</div>`;
+}
+
+function resultCount(count, total, singular, plural) {
+  const label = total === 1 ? singular : plural;
+  return count === total ? `${count} ${label}` : `${count} de ${total} ${label}`;
+}
+
+function filteredEmpty(glyph, title) {
+  return emptyState(glyph, title, 'Ajuste a busca ou limpe os filtros para ver mais resultados.',
+    button('Limpar filtros', 'x', 'data-action="reset-admin-filters"'));
 }
 
 function departmentName(state, id, fallback = '—') {
@@ -98,13 +157,13 @@ function stats(values) {
       <div class="admin-stat-copy">
         <p>${label}</p><strong>${value}</strong><small>${description}</small>
       </div>
-      <span class="admin-metric-art">${icon3d(metricIllustrations[glyph], 56, glyph)}</span>
+      <span class="admin-metric-art">${icon(glyph, 21)}</span>
     </section>`).join('')}</div>`;
 }
 
-function guide(title, image, fallback, steps) {
+function guide(title, glyph, steps) {
   return panel(title, '', `
-    <div class="admin-guide-art">${icon3d(image, 52, fallback)}</div>
+    <div class="admin-guide-art">${icon(glyph, 20)}</div>
     <ol class="admin-steps">${steps.map(([label, description]) =>
       `<li><strong>${label}</strong><span>${description}</span></li>`).join('')}</ol>
   `, '', 'guide');
@@ -115,8 +174,16 @@ function sectionSummary(items) {
     `<span><strong>${count}</strong> ${label}</span>`).join('')}</div>`;
 }
 
-function team(state) {
-  const rows = state.users.map((user) => {
+function team(state, { filters }) {
+  const filtered = state.users.filter((user) => {
+    const status = user.active ? user.status : 'suspended';
+    const units = user.departmentIds.map((id) => departmentName(state, id));
+    return (!filters.role || user.role === filters.role)
+      && (!filters.status || status === filters.status)
+      && (!filters.department || user.departmentIds.includes(filters.department))
+      && matchesSearch(filters.query, [user.name, user.email, ...units]);
+  });
+  const rows = filtered.map((user) => {
     const departments = user.departmentIds.map((id) => departmentName(state, id)).join(', ');
     return [
       person(user.name, user.email, user.avatarUrl),
@@ -127,16 +194,21 @@ function team(state) {
       modalButton('Editar', 'edit', 'user', user.id),
     ];
   });
+  const count = resultCount(filtered.length, state.users.length, 'pessoa', 'pessoas');
+  const controls = filterSearch('Buscar pessoa', 'Nome ou e-mail', filters.query)
+    + filterSelect('role', 'Perfil', [['', 'Todos os perfis'], ...roleOptions], filters.role)
+    + filterDepartments(state, filters.department)
+    + filterSelect('status', 'Presença', [['', 'Qualquer presença'], ...presenceOptions, ['suspended', 'Acesso suspenso']], filters.status);
+  const contents = rows.length ? table(['Nome', 'Perfil', 'Departamentos', 'Presença', 'Capacidade', 'Ações'], rows)
+    : state.users.length ? filteredEmpty('users', 'Nenhuma pessoa encontrada')
+      : emptyState('users', 'Nenhuma pessoa cadastrada', 'Cadastre a primeira pessoa para configurar seu acesso.',
+        modalButton('Novo usuário', 'plus', 'user', '', true));
+  const available = state.users.filter((user) => user.active && user.status === 'available').length;
   return adminHeader('Usuários e equipe', 'Gerencie os acessos, os departamentos e a capacidade de atendimento de cada pessoa.',
     modalButton('Novo usuário', 'plus', 'user', '', true)) +
-    stats([
-      ['Pessoas cadastradas', state.users.length, 'Todos os perfis da equipe', 'users'],
-      ['Disponíveis', state.users.filter((user) => user.active && user.status === 'available').length, 'Equipe com presença disponível', 'check-circle', 'green'],
-      ['Acessos suspensos', state.users.filter((user) => !user.active).length, 'Contas desativadas', 'shield', 'amber'],
-    ]) +
-    panel('Equipe cadastrada', 'Selecione uma pessoa para editar seu acesso.',
-      table(['Nome', 'Perfil', 'Departamentos', 'Presença', 'Capacidade', 'Ações'], rows, 'Nenhum usuário cadastrado.'),
-      `<button class="btn btn-secondary" type="button" data-page="roles">${icon('shield', 16)} Perfis e permissões</button>`);
+    panel('Equipe cadastrada', `${available} ${available === 1 ? 'pessoa disponível' : 'pessoas disponíveis'} agora.`,
+      filterToolbar(controls, count) + filterResults(count, contents),
+      button('Perfis e permissões', 'shield', 'data-page="roles"'), 'records');
 }
 
 function effectiveCapacity(state, user) {
@@ -150,10 +222,9 @@ function permissionCell(allowed, scope) {
 }
 
 function permissions() {
-  const roleArt = { shield: 'shield', users: 'users', inbox: 'headset' };
   const cards = Object.values(roles).map(([label, tone, glyph, description]) => `<section class="panel admin-role reveal" data-tone="${tone}">
-    <div class="admin-role-art">${icon3d(roleArt[glyph], 51, glyph)}</div>
-    <h2>${label}</h2><p>${description}</p>
+    <div class="admin-role-heading"><span class="admin-role-art">${icon(glyph, 20)}</span><h2>${label}</h2></div>
+    <p>${description}</p>
   </section>`).join('');
   const access = [
     ['Administrar contas, departamentos e permissões', true, false, false],
@@ -175,17 +246,21 @@ function permissions() {
       table(['Permissão', 'Administrador', 'Supervisor', 'Atendente'], rows, 'Nenhuma permissão disponível.'));
 }
 
-function departments(state) {
-  const cards = state.departments.map((department) => {
+function departments(state, { filters }) {
+  const filtered = state.departments.filter((department) => (
+    (!filters.status || department.active === (filters.status === 'active'))
+    && matchesSearch(filters.query, [department.name, department.description])
+  ));
+  const cards = filtered.map((department) => {
     const members = state.users.filter((user) => user.active && user.departmentIds.includes(department.id)).length;
     const active = state.conversations.filter((item) => item.departmentId === department.id && item.status === 'active').length;
     const queued = state.conversations.filter((item) => item.departmentId === department.id && item.status === 'queued').length;
-    return `<section class="panel admin-department reveal" style="--department-color:${colorValue(department.color)}">
+    return `<section class="panel admin-department" style="--department-color:${colorValue(department.color)}">
       <div class="admin-department-top">
         <span class="admin-department-symbol">${icon('building', 20)}</span>
+        <div class="admin-department-title"><h2>${esc(department.name)}</h2><p>${esc(department.description || 'Departamento de atendimento')}</p></div>
         ${department.active ? badge('Ativo', 'green') : badge('Inativo', 'gray')}
       </div>
-      <div class="admin-department-title"><h2>${esc(department.name)}</h2><p>${esc(department.description || 'Departamento de atendimento')}</p></div>
       <dl class="admin-department-counts">
         <div><dt>Pessoas</dt><dd>${members}</dd></div>
         <div><dt>Em atendimento</dt><dd>${active}</dd></div>
@@ -194,14 +269,16 @@ function departments(state) {
       <div class="admin-department-action">${modalButton('Editar departamento', 'edit', 'department', department.id)}</div>
     </section>`;
   });
-  const active = state.departments.filter((department) => department.active).length;
+  const count = resultCount(filtered.length, state.departments.length, 'departamento', 'departamentos');
+  const controls = filterSearch('Buscar departamento', 'Nome ou descrição', filters.query)
+    + filterSelect('status', 'Status', [['', 'Todos os status'], ['active', 'Ativos'], ['inactive', 'Inativos']], filters.status);
+  const contents = cards.length ? `<div class="admin-departments">${cards.join('')}</div>`
+    : `<div class="panel">${state.departments.length ? filteredEmpty('building', 'Nenhum departamento encontrado')
+      : emptyState('building', 'Nenhum departamento cadastrado', 'Crie um departamento para organizar sua primeira fila.',
+        modalButton('Novo departamento', 'plus', 'department', '', true))}</div>`;
   return adminHeader('Departamentos', 'Organize a equipe por área e acompanhe as filas de cada departamento.',
     modalButton('Novo departamento', 'plus', 'department', '', true)) +
-    (cards.length ? `<div class="panel admin-department-overview reveal">
-      ${icon3d('building', 49, 'building')}
-      <p><strong>${active} de ${state.departments.length}</strong> departamentos ativos</p>
-    </div><div class="admin-departments">${cards.join('')}</div>`
-      : panel('Departamentos cadastrados', '', table([], [], 'Nenhum departamento cadastrado.')));
+    `<div class="panel admin-standalone-toolbar">${filterToolbar(controls, count)}</div>${filterResults(count, contents)}`;
 }
 
 function flow(state) {
@@ -233,39 +310,55 @@ function flow(state) {
       ${field('Departamento padrão', `<select name="fallbackDepartmentId" required>${departmentOptions(state, flow.fallbackDepartmentId, 'Escolher departamento')}</select>`, 'Recebe os contatos que precisam de ajuda para escolher uma opção.')}
     </div>`],
   ], 'Salvar fluxo', { inline: true });
+  const menu = flow.options.slice(0, 4).map((option) => `<li><strong>${esc(option.label)}</strong><small>${esc(departmentName(state, option.departmentId))}</small></li>`).join('');
+  const remaining = flow.options.length - 4;
+  const preview = `<div class="admin-saved-menu">
+    <div class="admin-saved-menu-label">${icon('whatsapp', 15)} Mensagem de boas-vindas</div>
+    <p>${esc(flow.welcome || 'A mensagem aparecerá aqui após salvar o fluxo.')}</p>
+    ${menu ? `<ul>${menu}</ul>` : ''}
+    ${remaining > 0 ? `<small>Mais ${remaining} ${remaining === 1 ? 'opção' : 'opções'} no menu</small>` : ''}
+  </div><div class="admin-saved-menu-default"><span>Destino padrão</span><strong>${esc(departmentName(state, flow.fallbackDepartmentId))}</strong></div>`;
   return adminHeader('Pré-atendimento', 'Monte o menu inicial do WhatsApp e direcione cada contato para a equipe certa.',
-    modalButton('Prévia do fluxo salvo', 'eye', 'flow-preview')) +
+    modalButton('Ver fluxo salvo', 'eye', 'flow-preview')) +
     `<div class="admin-settings">${panel('Fluxo de entrada', 'Personalize as mensagens e a distribuição por departamento.', fields)}
-      ${guide('Como funciona', 'flow', 'flow', [
-        ['O contato chega pelo WhatsApp', 'A conversa começa com a mensagem de boas-vindas.'],
-        ['A pessoa escolhe uma opção', 'O assunto determina qual departamento recebe a conversa.'],
-        ['A fila distribui o atendimento', 'O sistema verifica presença e capacidade antes de atribuir o contato.'],
-      ])}
+      ${panel('Menu salvo', 'Mensagem e destinos em uso.', preview, '', 'preview')}
     </div>`;
 }
 
 function categories(state) {
-  const rows = state.categories.map((category) => [
-    `<strong>${esc(category.name)}</strong>`,
-    category.leadDepartmentId ? esc(departmentName(state, category.leadDepartmentId)) : '—',
-    category.leadDepartmentId ? badge('Gera lead', 'blue') : badge('Só classificação', 'gray'),
-    category.active ? badge('Ativo', 'green') : badge('Inativo', 'gray'),
-    modalButton('Editar', 'edit', 'category', category.id),
-  ]);
+  const rows = state.categories.map((category) => `<li class="admin-category-row">
+    <span class="admin-row-icon">${icon('tag', 17)}</span>
+    <div><strong>${esc(category.name)}</strong><small>${category.leadDepartmentId
+      ? `Encaminha lead para ${esc(departmentName(state, category.leadDepartmentId))}` : 'Classifica o atendimento'}</small></div>
+    ${category.active ? badge('Ativo', 'green') : badge('Inativo', 'gray')}
+    ${modalButton('Editar', 'edit', 'category', category.id)}
+  </li>`);
   const active = state.categories.filter((category) => category.active);
   return adminHeader('Motivos de encerramento', 'Padronize a classificação dos atendimentos e configure os encaminhamentos para acompanhamento.',
     modalButton('Novo motivo', 'plus', 'category', '', true)) +
     panel('Motivos cadastrados', 'O motivo é informado pelo atendente ao encerrar uma conversa.',
-      table(['Motivo', 'Departamento de destino', 'Encaminhamento', 'Status', 'Ações'], rows, 'Nenhum motivo de encerramento cadastrado.'),
-      sectionSummary([['ativos', active.length], ['com encaminhamento', active.filter((category) => category.leadDepartmentId).length]]));
+      rows.length ? `<ul class="admin-category-list">${rows.join('')}</ul>`
+        : emptyState('tag', 'Nenhum motivo cadastrado', 'Crie motivos para classificar atendimentos e encaminhar contatos.',
+          modalButton('Novo motivo', 'plus', 'category', '', true)),
+      sectionSummary([['ativos', active.length], ['com encaminhamento', active.filter((category) => category.leadDepartmentId).length]]), 'records');
 }
 
-function leads(state) {
+export function getAdminLeadResults(state, filters = {}) {
+  return getVisibleLeads(state).filter((lead) => {
+    const category = state.categories.find((item) => item.id === lead.categoryId)?.name;
+    return (!filters.status || lead.status === filters.status)
+      && (!filters.department || lead.departmentId === filters.department)
+      && matchesSearch(filters.query, [lead.name, category, departmentName(state, lead.departmentId), lead.conversationId]);
+  });
+}
+
+function leads(state, { filters }) {
   const visible = getVisibleLeads(state);
-  const rows = visible.map((lead) => {
+  const filtered = getAdminLeadResults(state, filters);
+  const rows = filtered.map((lead) => {
     const name = state.categories.find((category) => category.id === lead.categoryId)?.name ?? '—';
     return [
-      person(lead.name, lead.conversationId),
+      person(lead.name),
       esc(name),
       esc(departmentName(state, lead.departmentId)),
       badge(...leadStatus[lead.status]),
@@ -277,15 +370,20 @@ function leads(state) {
       </form>`,
     ];
   });
+  const count = resultCount(filtered.length, visible.length, 'lead', 'leads');
+  const controls = filterSearch('Buscar lead', 'Contato, motivo ou destino', filters.query)
+    + filterSelect('status', 'Etapa', [['', 'Todas as etapas'], ...leadOptions], filters.status)
+    + filterDepartments(state, filters.department);
+  const contents = rows.length ? table(['Contato', 'Motivo', 'Destino', 'Status', 'Recebido em', 'Atualizar status'], rows)
+    : visible.length ? filteredEmpty('leads', 'Nenhum lead encontrado')
+      : emptyState('leads', 'Nenhum lead encaminhado', 'Os contatos aparecerão aqui quando um atendimento for encerrado com um motivo que gera lead.');
   return adminHeader('Leads', 'Acompanhe os contatos encaminhados a partir dos motivos de encerramento.',
     visible.length ? button('Exportar CSV', 'download', 'data-action="export-leads"') : '') +
-    stats([
-      ['Novos leads', visible.filter((lead) => lead.status === 'new').length, 'Aguardando acompanhamento', 'leads'],
-      ['Em andamento', visible.filter((lead) => lead.status === 'in_progress').length, 'Em acompanhamento pela equipe', 'clock', 'amber'],
-      ['Convertidos', visible.filter((lead) => lead.status === 'converted').length, 'Acompanhamentos convertidos', 'check-circle', 'green'],
-    ]) +
-    panel('Encaminhamentos', 'A equipe de destino pode atualizar o status do acompanhamento.',
-      table(['Contato', 'Motivo', 'Destino', 'Status', 'Recebido em', 'Atualizar status'], rows, 'Nenhum lead encaminhado para a sua equipe.'));
+    panel('Encaminhamentos', 'Atualize o status à medida que cada contato avança.',
+      filterToolbar(controls, count) + filterResults(count, contents),
+      sectionSummary([['novos', visible.filter((lead) => lead.status === 'new').length],
+        ['em andamento', visible.filter((lead) => lead.status === 'in_progress').length],
+        ['convertidos', visible.filter((lead) => lead.status === 'converted').length]]), 'records');
 }
 
 function dateLabel(date) {
@@ -293,7 +391,7 @@ function dateLabel(date) {
   return `${day}/${month}`;
 }
 
-function reports(state, reportDays = 7) {
+function reports(state, { reportDays }) {
   const report = getMetrics(state, reportDays);
   const maxValue = Math.max(1, ...report.daily.flatMap((day) => [day.received, day.closed]));
   const scale = Math.max(1, Math.ceil(maxValue / 4));
@@ -315,6 +413,7 @@ function reports(state, reportDays = 7) {
     <span><i class="admin-dot admin-chart-received"></i> Recebidos</span>
     <span><i class="admin-dot admin-chart-closed"></i> Encerrados</span>
   </div>`;
+  const daily = report.daily.map((day) => [dateLabel(day.date), day.received, day.closed]);
   return adminHeader('Relatórios', 'Acompanhe o volume de conversas, o tempo de resposta e a distribuição por departamento.',
     `<select class="btn btn-secondary" data-action="report-range" aria-label="Período do relatório">${selectOptions([['7', 'Últimos 7 dias'], ['14', 'Últimos 14 dias'], ['30', 'Últimos 30 dias']], String(reportDays))}</select>`) +
     stats([
@@ -327,7 +426,9 @@ function reports(state, reportDays = 7) {
       `<div class="admin-chart-frame">
         <div class="admin-chart-axis" aria-hidden="true">${ticks}</div>
         <div class="admin-report-chart${reportDays > 14 ? ' admin-report-chart-dense' : ''}">${bars}</div>
-      </div>`, legend) +
+      </div><details class="admin-report-details"><summary>Ver dados por dia</summary>
+        ${table(['Dia', 'Recebidos', 'Encerrados'], daily, 'Nenhum dado para o período.')}
+      </details>`, legend) +
     panel('Por departamento', 'Volumes do período e situação atual das filas.',
       table(['Departamento', 'Recebidos', 'Em atendimento', 'Na fila', 'Encerrados'], rows, 'Nenhum departamento disponível neste período.'));
 }
@@ -349,7 +450,7 @@ function whatsapp(state) {
           <div><dt>Eventos de mensagens</dt><dd>${status}</dd></div>
         </dl>
       </div>`)}
-      ${guide('Antes de conectar', 'message', 'inbox', [
+      ${guide('Antes de conectar', 'phone-check', [
         ['Separe o número oficial', 'Use o número que receberá os contatos de todos os departamentos.'],
         ['Autorize o canal na Meta', 'Entre com a conta empresarial e siga o fluxo oficial de cadastro.'],
         ['Valide com uma mensagem de teste', 'Confirme o recebimento e o encaminhamento antes de abrir o atendimento.'],
@@ -359,18 +460,25 @@ function whatsapp(state) {
 
 function settings(state) {
   const options = [['least_load', 'Distribuir por menor carga'], ['fifo', 'Uma conversa por atendente']];
-  const fields = wizardForm('settings', [
-    ['Distribuição', `<div class="form-grid">
-      ${field('Modo de distribuição', `<select name="routing">${selectOptions(options, state.settings.routing)}</select>`)}
-      ${field('Limite de conversas por atendente', `<input type="number" name="capacity" min="1" max="20" required value="${state.settings.capacity}">`, 'A capacidade individual fica limitada a este valor.')}
-    </div>`],
-    ['Tempo de resposta', field('Meta de primeira resposta (min)', `<input type="number" name="slaMinutes" min="1" max="120" required value="${state.settings.slaMinutes}">`)],
-  ], 'Salvar preferências', { inline: true });
+  const fields = `<form class="admin-form admin-settings-form" data-form="settings">
+    <section class="admin-rule-section">
+      <div class="admin-rule-heading">${icon('sliders', 18)}<div><h3>Distribuição</h3><p>Define quem recebe as novas conversas.</p></div></div>
+      <div class="form-grid">
+        ${field('Modo de distribuição', `<select name="routing">${selectOptions(options, state.settings.routing)}</select>`)}
+        ${field('Limite por atendente', `<input type="number" name="capacity" min="1" max="20" required value="${state.settings.capacity}">`, 'Número máximo de conversas simultâneas.')}
+      </div>
+    </section>
+    <section class="admin-rule-section">
+      <div class="admin-rule-heading">${icon('timer', 18)}<div><h3>Tempo de resposta</h3><p>Define a referência de SLA para os relatórios.</p></div></div>
+      ${field('Meta de primeira resposta (min)', `<input type="number" name="slaMinutes" min="1" max="120" required value="${state.settings.slaMinutes}">`)}
+    </section>
+    <div class="admin-rule-actions"><button type="submit" class="btn btn-primary">${icon('check', 16)} Salvar preferências</button></div>
+  </form>`;
   return adminHeader('Configurações', 'Defina o limite de conversas por atendente e a meta de tempo de primeira resposta.',
     `<button class="btn btn-secondary" type="button" data-page="audit">${icon('audit', 16)} Ver auditoria</button>`) +
     `<div class="admin-settings">
       ${panel('Regras de atendimento', 'Aplicadas ao distribuir novas conversas da fila.', fields)}
-      ${guide('Critérios de distribuição', 'headset', 'inbox', [
+      ${guide('Critérios de distribuição', 'headset', [
         ['Departamento e presença', 'Só recebe conversa quem está disponível no departamento.'],
         ['Atendente livre ou com menor carga', 'Se a regra permitir atendimentos simultâneos, o sistema considera a menor carga e a capacidade restante.'],
         ['Fila por ordem de chegada', 'Quando a equipe fica sem capacidade, a próxima vaga recebe a conversa mais antiga do departamento.'],
@@ -378,19 +486,38 @@ function settings(state) {
     </div>`;
 }
 
-function audit(state) {
-  const rows = state.audit.map((entry) => {
-    const user = state.users.find((candidate) => candidate.id === entry.actorId);
-    return [
-      `<time datetime="${esc(entry.at)}">${fmtDate(entry.at)}</time>`,
-      user ? person(user.name, roles[user.role][0], user.avatarUrl) : person('Sistema', 'Evento automático'),
-      esc(entry.description),
-    ];
-  });
+function audit(state, { filters }) {
+  const users = new Map(state.users.map((user) => [user.id, user]));
+  const days = Number(filters.period);
+  const since = [7, 30, 90].includes(days) ? Date.now() - days * 86_400_000 : 0;
+  const events = state.audit.map((entry) => ({
+    ...entry, user: users.get(entry.actorId), timestamp: Date.parse(entry.at),
+  })).filter((entry) => (!since || entry.timestamp >= since)
+    && matchesSearch(filters.query, [entry.description, entry.user?.name ?? 'Sistema', entry.user?.email]))
+    .sort((a, b) => b.timestamp - a.timestamp);
+  const dayGroups = new Map();
+  for (const event of events) {
+    const day = Number.isFinite(event.timestamp) ? auditDay.format(event.timestamp) : 'Data indisponível';
+    if (!dayGroups.has(day)) dayGroups.set(day, []);
+    dayGroups.get(day).push(event);
+  }
+  const groups = [...dayGroups].map(([day, entries]) => `<section class="admin-audit-day">
+    <h3>${esc(day)}</h3>
+    <ol>${entries.map((entry) => `<li class="admin-audit-event">
+      <time datetime="${esc(entry.at)}">${Number.isFinite(entry.timestamp) ? auditHour.format(entry.timestamp) : '—'}</time>
+      <span class="admin-audit-marker">${icon(entry.user ? 'user' : 'settings', 14)}</span>
+      <div><p>${esc(entry.description)}</p><small>${esc(entry.user?.name ?? 'Sistema')}</small></div>
+    </li>`).join('')}</ol>
+  </section>`).join('');
+  const count = resultCount(events.length, state.audit.length, 'evento', 'eventos');
+  const controls = filterSearch('Buscar evento', 'Ação ou responsável', filters.query)
+    + filterSelect('period', 'Período', [['', 'Todo o histórico'], ['7', 'Últimos 7 dias'], ['30', 'Últimos 30 dias'], ['90', 'Últimos 90 dias']], filters.period);
+  const contents = groups ? `<div class="admin-audit-timeline">${groups}</div>`
+    : state.audit.length ? filteredEmpty('audit', 'Nenhum evento encontrado')
+      : emptyState('audit', 'Nenhum evento registrado', 'O histórico será preenchido conforme a equipe usa a central.');
   return adminHeader('Auditoria', 'Consulte o histórico de alterações administrativas e ações da equipe.') +
-    panel('Histórico da central', 'Alterações de acesso, distribuição e encerramentos registrados pela equipe.',
-      table(['Data e hora', 'Responsável', 'Ação'], rows, 'Nenhuma ação registrada.'),
-      sectionSummary([[rows.length === 1 ? 'evento registrado' : 'eventos registrados', rows.length]]));
+    panel('Histórico da central', 'Eventos de acesso, distribuição e encerramento.',
+      filterToolbar(controls, count) + filterResults(count, contents), '', 'records');
 }
 
 const adminPages = {
@@ -406,13 +533,15 @@ const adminPages = {
   audit: ['viewAudit', audit],
 };
 
-export function renderAdmin(page, state, { reportDays = 7 } = {}) {
+export function renderAdmin(page, state, { reportDays = 7, filters = {} } = {}) {
   const route = adminPages[page];
   if (!route) return '';
   const [permission, render] = route;
-  const content = can(state, permission) ? render(state, reportDays)
+  const content = can(state, permission) ? render(state, { reportDays, filters })
     : adminHeader('Acesso restrito', 'Este perfil não tem acesso a esta área.');
-  return `<div class="lente-admin lente-admin-${esc(page)}">${content}</div>`;
+  return `<div class="lente-admin lente-admin-${esc(page)}">
+    <span class="admin-route-icon">${icon(adminGlyphs[page], 20)}</span>${content}
+  </div>`;
 }
 
 function modal(title, description, content) {

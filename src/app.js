@@ -1,7 +1,7 @@
 import { initialState, applyAction, can, currentUser, getVisibleConversations, getVisibleLeads } from './operations.js';
 import { icon, esc, avatar, fmtDate } from './ui.js';
 import { renderInbox, renderOperationModal } from './inbox.js';
-import { renderAdmin, renderAdminModal } from './admin-views.js';
+import { getAdminLeadResults, renderAdmin, renderAdminModal } from './admin-views.js';
 import { renderDashboard } from './dashboard.js';
 import { discoverProduction, productionClient, watchProductionState } from './production-client.js';
 import { renderAccountProfile, renderLogin, renderPasswordDialog, renderPasswordGate, renderPasswordReset, renderStartup } from './login.js';
@@ -98,10 +98,24 @@ function loadState(value) {
 }
 function savedState() { try { return localStorage.getItem(key); } catch { return null; } }
 const view = { page:'dashboard', selected:null, tab:'all', query:'', department:'', reportDays:7, dashboardDays:7, menu:false };
+const adminFilters = new Map();
+const leadDrafts = new Map();
+const adminFilterNames = {
+  team: ['query', 'role', 'status', 'department'],
+  departments: ['query', 'status'],
+  leads: ['query', 'status', 'department'],
+  audit: ['query', 'period'],
+};
+const filtersFor = (page) => adminFilters.get(page) ?? {};
+
+function clearAdminSession() {
+  adminFilters.clear();
+  leadDrafts.clear();
+}
 const groups = [
-  ['OPERAÇÃO', [['dashboard','Visão geral','dashboard'],['inbox','Caixa de entrada','inbox'],['leads','Leads','leads','viewLeads'],['reports','Relatórios','chart','viewReports']]],
-  ['GESTÃO', [['team','Equipe e usuários','users','manageUsers'],['roles','Perfis e permissões','shield','manageUsers'],['departments','Departamentos','building','manageDepartments'],['flow','Pré-atendimento','flow','manageFlow'],['categories','Motivos de encerramento','tag','manageCategories']]],
-  ['CONFIGURAÇÕES', [['whatsapp','WhatsApp','whatsapp','manageSettings'],['settings','Preferências','settings','manageSettings'],['audit','Auditoria','audit','viewAudit']]]
+  ['OPERAÇÃO', [['dashboard','Visão geral','dashboard'],['inbox','Caixa de entrada','inbox-tray'],['leads','Leads','funnel','viewLeads'],['reports','Relatórios','pie-chart','viewReports']]],
+  ['GESTÃO', [['team','Equipe e usuários','users','manageUsers'],['roles','Perfis e permissões','shield','manageUsers'],['departments','Departamentos','building','manageDepartments'],['flow','Pré-atendimento','flow','manageFlow'],['categories','Motivos de encerramento','list-checks','manageCategories']]],
+  ['CONFIGURAÇÕES', [['whatsapp','WhatsApp','whatsapp','manageSettings'],['settings','Preferências','sliders','manageSettings'],['audit','Auditoria','timeline','viewAudit']]]
 ];
 const roleText = {admin:'Administração',supervisor:'Supervisão',agent:'Atendimento'};
 const activePage = () => groups.flatMap(([,items]) => items).find(([key]) => key === view.page);
@@ -127,22 +141,35 @@ window.addEventListener('storage', e => {
     applyTheme();
   }
   if (runtime === 'demo' && e.key === key) {
+    const previousActor = state?.currentUserId;
     state = loadState(e.newValue);
-    render();
+    if (previousActor !== state.currentUserId) {
+      clearAdminSession();
+      if (modal.open) modal.close();
+      locationToView();
+      render();
+    } else renderRealtime();
   }
 });
 
-function go(page,id) {
+function focusConversation() {
+  root.querySelector('.conversation-head h2[tabindex="-1"]')?.focus({ preventScroll: true });
+}
+
+function go(page,id,inboxTab) {
   if (!allowed(page)) return;
   const fromMenu = view.menu;
-  if (page !== view.page || id) { view.tab = 'all'; view.query = ''; view.department = ''; }
+  const changingPage = page !== view.page;
+  if (changingPage || id) { view.tab = 'all'; view.query = ''; view.department = ''; }
   view.page = page;
   view.selected = id || null;
+  if (page === 'inbox' && inboxTab === 'queued') view.tab = 'queued';
   view.menu = false;
   history.replaceState(null,'','#' + page + (id ? '/' + id : ''));
   render();
-  if (fromMenu) root.querySelector('#main')?.focus({ preventScroll: true });
-  if (page !== 'inbox') window.scrollTo({top:0});
+  if (page === 'inbox' && id) focusConversation();
+  else if (fromMenu) root.querySelector('#main')?.focus({ preventScroll: true });
+  if (changingPage || page !== 'inbox') window.scrollTo({top:0});
 }
 
 function setMobileMenu(open) {
@@ -154,9 +181,14 @@ function setMobileMenu(open) {
 }
 
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && view.menu && !modal.open) {
+  if (event.key !== 'Escape' || event.isComposing || modal.open) return;
+  if (view.menu) {
     event.preventDefault();
     setMobileMenu(false);
+  } else if (event.target.dataset?.adminFilter === 'query' && event.target.value) {
+    event.preventDefault();
+    event.target.value = '';
+    updateAdminFilter(event.target);
   }
 });
 
@@ -191,6 +223,82 @@ function setConnection(value) {
   }
 }
 
+function renderAdminPage() {
+  return renderAdmin(view.page, state, { reportDays: view.reportDays, filters: filtersFor(view.page) });
+}
+
+function syncAdminFilterReset() {
+  const reset = root.querySelector('.admin-filter-toolbar [data-action="reset-admin-filters"]');
+  if (reset) reset.disabled = !Object.values(filtersFor(view.page)).some(Boolean);
+}
+
+function adminFilterFocus() {
+  const field = document.activeElement;
+  const name = field?.dataset.adminFilter;
+  if (!name || !adminFilterNames[view.page]?.includes(name)
+    || !field.closest(`.lente-admin-${view.page}`)) return null;
+  return { name, start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection };
+}
+
+function restoreAdminFilterFocus(focus) {
+  if (!focus) return;
+  const field = root.querySelector(`[data-admin-filter="${focus.name}"]`);
+  field?.focus({ preventScroll: true });
+  if (field && Number.isInteger(focus.start)) {
+    field.setSelectionRange(focus.start, focus.end, focus.direction ?? 'none');
+  }
+}
+
+function restoreLeadDrafts(container) {
+  if (view.page !== 'leads' || !leadDrafts.size) return;
+  const leads = new Map(state.leads.map(lead => [lead.id, lead]));
+  for (const [id, value] of leadDrafts) {
+    if (!leads.has(id) || leads.get(id).status === value) leadDrafts.delete(id);
+  }
+  for (const form of container.querySelectorAll('form[data-form="lead"]')) {
+    const status = leadDrafts.get(form.elements.id.value);
+    if (status !== undefined) {
+      form.elements.status.value = status;
+      form.dataset.edited = '';
+    }
+  }
+}
+
+function renderAdminFilterResults() {
+  const current = root.querySelector('[data-admin-filter-results]');
+  if (!current) return;
+  const template = document.createElement('template');
+  template.innerHTML = renderAdminPage();
+  const next = template.content.querySelector('[data-admin-filter-results]');
+  if (!next) return;
+  restoreLeadDrafts(next);
+  for (const node of next.querySelectorAll('.reveal')) node.classList.add('is-visible');
+  current.replaceChildren(...next.childNodes);
+  const message = next.dataset.adminFilterStatus;
+  const status = root.querySelector('[role="status"][data-admin-filter-status]');
+  if (message !== undefined) {
+    current.dataset.adminFilterStatus = message;
+    if (status && status.textContent !== message) status.textContent = message;
+  }
+  syncAdminFilterReset();
+}
+
+function updateAdminFilter(field) {
+  const name = field.dataset.adminFilter;
+  if (!adminFilterNames[view.page]?.includes(name)) return;
+  const current = filtersFor(view.page);
+  if ((current[name] ?? '') === field.value) return;
+  adminFilters.set(view.page, { ...current, [name]: field.value });
+  renderAdminFilterResults();
+}
+
+function resetAdminFilters() {
+  adminFilters.delete(view.page);
+  for (const field of root.querySelectorAll('[data-admin-filter]')) field.value = '';
+  renderAdminFilterResults();
+  root.querySelector('[data-admin-filter="query"]')?.focus({ preventScroll: true });
+}
+
 function render(preserveSearch = false) {
   if (!state) return;
   if (state.mustChangePassword) {
@@ -199,11 +307,12 @@ function render(preserveSearch = false) {
   }
   const actor = currentUser(state);
   if (!allowed(view.page)) locationToView();
+  const filterFocus = adminFilterFocus();
   const queued = getVisibleConversations(state).filter(c => c.status === 'queued').length;
   const unread = notifications().filter(notice => notice.unread).length;
   const cursor = preserveSearch ? document.activeElement?.selectionStart : null;
   const page = view.page === 'dashboard' ? renderDashboard(state, view.dashboardDays)
-    : view.page === 'inbox' ? renderInbox(inboxState(),view) : renderAdmin(view.page,state,{reportDays:view.reportDays});
+    : view.page === 'inbox' ? renderInbox(inboxState(),view) : renderAdminPage();
   root.innerHTML = `<div class="app-shell lente-shell ${view.menu ? 'menu-open' : ''}">
     ${sidebar(actor,queued)}
     <button class="nav-scrim" data-action="menu" aria-hidden="true" tabindex="-1"></button>
@@ -232,6 +341,9 @@ function render(preserveSearch = false) {
     input?.focus();
     if (typeof cursor === 'number') input?.setSelectionRange(cursor,cursor);
   }
+  restoreLeadDrafts(root);
+  restoreAdminFilterFocus(filterFocus);
+  syncAdminFilterReset();
   for (const form of root.querySelectorAll('form:has([data-step])')) showWizardStep(form, 0);
   applyTheme();
   revealContent();
@@ -320,6 +432,7 @@ function acceptProductionState(next) {
   const accessChanged = oldActor && (!sameActor || oldActor.role !== newActor.role || next.mustChangePassword
     || JSON.stringify(oldActor.departmentIds) !== JSON.stringify(newActor.departmentIds));
   if (accessChanged) {
+    clearAdminSession();
     historyRequest = selectedHistory = undefined;
     if (modal.open) modal.close();
     locationToView();
@@ -340,6 +453,7 @@ function endSession(message = '') {
   stopRealtime();
   setConnection('connecting');
   state = historyRequest = selectedHistory = undefined;
+  clearAdminSession();
   pendingMutations = 0;
   if (modal.open) modal.close();
   modal.replaceChildren();
@@ -582,6 +696,7 @@ function showWizardStep(form, index) {
   for (const node of form.querySelectorAll('[data-step-submit],button[type="submit"]')) node.hidden = index !== steps.length - 1;
   for (const node of form.querySelectorAll('[data-step-current]')) node.textContent = String(index + 1);
   for (const node of form.querySelectorAll('[data-step-total]')) node.textContent = String(steps.length);
+  form.style.setProperty('--wizard-progress', `${((index + 1) / steps.length) * 100}%`);
 }
 
 function firstInvalid(container) {
@@ -636,9 +751,11 @@ function openModal(name,id) {
 }
 function exportLeads() {
   if (!can(state,'viewLeads')) return;
+  const leads = getAdminLeadResults(state, filtersFor('leads'));
+  if (!leads.length) return notify('Nenhum lead corresponde aos filtros.');
   const headers = ['Contato','Departamento','Motivo','Status','Criado em'];
   const labels = {new:'Novo',in_progress:'Em acompanhamento',converted:'Convertido',lost:'Perdido'};
-  const rows = getVisibleLeads(state).map(l => [l.name,state.departments.find(d => d.id === l.departmentId)?.name,state.categories.find(c => c.id === l.categoryId)?.name,labels[l.status] ?? l.status,fmtDate(l.createdAt)]);
+  const rows = leads.map(l => [l.name,state.departments.find(d => d.id === l.departmentId)?.name,state.categories.find(c => c.id === l.categoryId)?.name,labels[l.status] ?? l.status,fmtDate(l.createdAt)]);
   const cell = value => { const x = String(value ?? ''); return '"' + (/^\s*[=+@-]/.test(x) ? "'" : '') + x.replaceAll('"','""') + '"'; };
   const href = URL.createObjectURL(new Blob(['\ufeff' + [headers,...rows].map(row => row.map(cell).join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
   const anchor = document.createElement('a'); anchor.href = href; anchor.download = 'leads-hospital-de-olhos.csv'; anchor.click();
@@ -757,7 +874,7 @@ document.addEventListener('click', async e => {
   }
   const epoch = sessionEpoch;
   try {
-    if (page) { if (modal.open) modal.close(); go(page); return; }
+    if (page) { if (modal.open) modal.close(); go(page, undefined, target.dataset.inboxTab); return; }
     switch (action) {
       case 'menu': setMobileMenu(!view.menu); break;
       case 'modal': openModal(modalName,id); break;
@@ -765,9 +882,14 @@ document.addEventListener('click', async e => {
       case 'conversation':
         if (modal.open) modal.close();
         if (view.page !== 'inbox') go('inbox',id);
-        else { view.selected = id; history.replaceState(null,'','#inbox/' + id); render(); }
+        else { view.selected = id; history.replaceState(null,'','#inbox/' + id); render(); focusConversation(); }
         break;
-      case 'inbox-back': view.selected = null; history.replaceState(null,'','#inbox'); render(); break;
+      case 'inbox-back':
+        view.selected = null;
+        history.replaceState(null,'','#inbox');
+        render();
+        root.querySelector('[data-action="inbox-search"]')?.focus({ preventScroll: true });
+        break;
       case 'inbox-tab': view.tab = id; view.selected = null; history.replaceState(null,'','#inbox'); render(); break;
       case 'claim':
         target.disabled = true;
@@ -780,6 +902,7 @@ document.addEventListener('click', async e => {
         }
         break;
       case 'export-leads': exportLeads(); break;
+      case 'reset-admin-filters': resetAdminFilters(); break;
       case 'mark-notifications-read':
         target.disabled = true;
         try { await markNotificationsRead(); }
@@ -818,6 +941,7 @@ document.querySelector('.skip').addEventListener('click', e => {
   root.querySelector('#main')?.focus();
 });
 root.addEventListener('change', e => {
+  if (e.target.dataset.adminFilter) { updateAdminFilter(e.target); return; }
   const {action} = e.target.dataset;
   markFormEdited(e.target);
   if (action === 'inbox-department') { view.department = e.target.value; view.selected = null; history.replaceState(null,'','#inbox'); render(); }
@@ -825,15 +949,33 @@ root.addEventListener('change', e => {
   if (action === 'report-range') { view.reportDays = Number(e.target.value); render(); }
 });
 function markFormEdited(target) {
-  if (['flow', 'settings', 'lead'].includes(target.form?.dataset.form)) target.form.dataset.edited = '';
+  const form = target.form;
+  if (['flow', 'settings'].includes(form?.dataset.form)) form.dataset.edited = '';
+  if (form?.dataset.form !== 'lead' || target.name !== 'status') return;
+  const id = form.elements.id.value;
+  if (state.leads.find(lead => lead.id === id)?.status === target.value) {
+    leadDrafts.delete(id);
+    delete form.dataset.edited;
+  } else {
+    leadDrafts.set(id, target.value);
+    form.dataset.edited = '';
+  }
 }
 root.addEventListener('input', e => {
+  if (e.target.dataset.adminFilter) {
+    if (!e.isComposing) updateAdminFilter(e.target);
+    return;
+  }
   markFormEdited(e.target);
   if (e.target.dataset.action === 'inbox-search') { view.query = e.target.value; view.selected = null; render(true); }
+});
+root.addEventListener('compositionend', e => {
+  if (e.target.dataset.adminFilter === 'query') updateAdminFilter(e.target);
 });
 modal.addEventListener('click', e => { if (e.target === modal) modal.close(); });
 document.addEventListener('submit', async e => {
   const form = e.target;
+  if (form.matches('[data-admin-filter-form]')) { e.preventDefault(); return; }
   const kind = form.dataset.form;
   if (!kind) return;
   e.preventDefault();
@@ -889,8 +1031,12 @@ document.addEventListener('submit', async e => {
     if (!actions[kind]) return;
     const message = await actions[kind]();
     if (epoch !== sessionEpoch) return;
+    if (kind === 'lead' && leadDrafts.get(id) === v.status) leadDrafts.delete(id);
     if (openBefore && modal.contains(form)) modal.close();
-    if (switchProfile) go(currentUser(state).role === 'agent' ? 'inbox' : 'dashboard');
+    if (switchProfile) {
+      clearAdminSession();
+      go(currentUser(state).role === 'agent' ? 'inbox' : 'dashboard');
+    }
     else if (followId) go('inbox',followId);
     else render();
     if (kind === 'reply') root.querySelector('#message')?.focus();

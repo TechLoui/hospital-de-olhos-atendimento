@@ -58,4 +58,4 @@ O primeiro contato recebe o menu salvo no pré-atendimento. A seleção encaminh
 
 ## Identidade visual
 
-O símbolo em relevo e o favicon usam `public/brand/mark-3d.svg`, que mantém os traços da versão plana `symbol.svg`. A folha de ícones `icons-3d-v2.png` foi gerada com a ferramenta integrada de imagem. Ela combina cerâmica fosca em azul e taupe com nove pictogramas para conversas, atendimento, fila, conclusão, equipe, departamentos, fluxos, relatórios e permissões. Manrope e Fraunces são servidas localmente, junto com suas licenças.
+O símbolo em relevo e o favicon usam `public/brand/mark-3d.svg`, que mantém os traços da versão plana `symbol.svg`. Os nove pictogramas 3D em azul e taupe estão em `icons-3d-v2.png`. Os ícones funcionais são vetoriais, com rótulos nos controles interativos. A interface usa a fonte Inter, servida localmente com sua licença.

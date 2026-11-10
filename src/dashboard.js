@@ -30,7 +30,7 @@ function renderHero(user) {
   return `<section class="lente-hero reveal" aria-labelledby="dashboard-greeting">
     <div class="lente-hero-copy">
       <h2 id="dashboard-greeting">Olá${firstName ? `, ${esc(firstName)}` : ''}.</h2>
-      <p>Acompanhe as filas e organize os atendimentos da sua equipe em um só lugar.</p>
+      <p>Veja as filas do hospital e acompanhe os atendimentos da sua equipe.</p>
       <button type="button" class="lente-hero-link" data-page="inbox">Abrir caixa de entrada ${icon('arrow', 17)}</button>
     </div>
     <div class="lente-hero-mark" aria-hidden="true">
@@ -93,7 +93,7 @@ function renderChart(metrics) {
         <span><i class="chart-swatch chart-swatch-closed"></i> Encerrados</span>
       </div>
     </div>
-    <div class="chart-wrap">
+    ${received || closed ? `<div class="chart-wrap">
       <svg viewBox="0 0 650 188" role="img" aria-labelledby="dashboard-chart-title dashboard-chart-description">
         <title id="dashboard-chart-title">Atendimentos recebidos e encerrados por dia</title>
         <desc id="dashboard-chart-description">${received} recebidos e ${closed} encerrados no período.</desc>
@@ -120,7 +120,10 @@ function renderChart(metrics) {
         ${[...tickIndices].map((index) => `<text class="chart-axis" x="${xFor(index)}" y="181"
           text-anchor="middle" fill="#64748B" font-size="11">${dayLabel(daily[index].date)}</text>`).join('')}
       </svg>
-    </div>
+    </div>` : `<div class="lente-chart-empty empty-state">
+      ${icon3d('chart', 54, 'chart')}<strong>Sem movimentação neste período</strong>
+      <p>Entradas e encerramentos aparecem aqui quando houver atendimentos.</p>
+    </div>`}
     <dl class="lente-chart-summary">
       <div><dt>${icon('clock', 16)} Tempo médio da 1ª resposta</dt><dd>${firstResponse}</dd></div>
       <div><dt>${icon('check-circle', 16)} Respostas dentro da meta</dt><dd>${withinSla}</dd></div>
@@ -131,8 +134,14 @@ function renderChart(metrics) {
 function renderQueues(departments) {
   const pending = [...departments].sort((a, b) => b.queued - a.queued || b.active - a.active);
   const busiest = Math.max(1, ...pending.map((department) => department.active + department.queued));
+  const waiting = pending.reduce((total, department) => total + department.queued, 0);
+  const subtitle = waiting === 0 ? 'Nenhuma conversa aguardando' :
+    waiting === 1 ? '1 conversa aguardando' : `${number.format(waiting)} conversas aguardando`;
   return `<section class="panel queue-panel lente-queues reveal">
-    <div class="panel-head"><div><h2>Filas por departamento</h2><p>Situação atual por setor</p></div></div>
+    <div class="panel-head">
+      <div><h2>Filas por departamento</h2><p>${subtitle}</p></div>
+      <button type="button" class="lente-panel-link" data-page="inbox" data-inbox-tab="queued">Abrir fila ${icon('arrow', 15)}</button>
+    </div>
     ${pending.length ? `<ul class="queue-list">
       ${pending.map(({ name, queued, active }) => `<li class="queue-row">
           <div class="queue-heading">
@@ -171,15 +180,19 @@ function renderRecent(state) {
         const department = state.departments.find((item) => item.id === departmentId)?.name;
         const agent = state.users.find((item) => item.id === agentId)?.name;
         const arrival = localDay.format(new Date(createdAt)) === today ? fmtTime(createdAt) : fmtDate(createdAt);
-        return `<tr>
+        return `<tr data-action="conversation" data-id="${esc(id)}">
           <td><div class="person-cell">${avatar(name, 32)}<div><strong>${esc(name)}</strong><small class="lente-person-dept">${esc(department ?? '')}</small></div></div></td>
-          <td class="lente-col-dept">${esc(department ?? '—')}</td><td class="lente-col-agent">${esc(agent ?? 'Aguardando atribuição')}</td>
+          <td class="lente-col-dept">${esc(department ?? '—')}</td>
+          <td class="lente-col-agent">${agent ? esc(agent) : '<span class="lente-unassigned">Aguardando atribuição</span>'}</td>
           <td>${badge(...(statuses[status] ?? ['—', 'gray']))}</td>
           <td class="lente-col-time"><time datetime="${esc(createdAt)}" title="${esc(fmtDate(createdAt))}">${esc(arrival)}</time></td>
           <td><button type="button" class="table-action" data-action="conversation" data-id="${esc(id)}" aria-label="Abrir conversa de ${esc(name)}">${icon('chevron', 17)}</button></td>
         </tr>`;
       }).join('')}</tbody>
-    </table></div>` : '<div class="empty-state"><p>Nenhuma conversa disponível.</p></div>'}
+    </table></div>` : `<div class="empty-state lente-recent-empty">
+      ${icon3d('message', 51, 'message-square')}<strong>Nenhuma conversa recente</strong>
+      <p>Os atendimentos visíveis para o seu perfil aparecem aqui.</p>
+    </div>`}
   </section>`;
 }
 

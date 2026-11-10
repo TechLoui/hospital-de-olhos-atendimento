@@ -33,6 +33,20 @@ const paths = {
   moon:'<path d="M20.6 15.4a9 9 0 0 1-12-12 9 9 0 1 0 12 12Z"/>',
   monitor:'<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
   camera:'<path d="M8 5l1.5-2h5L16 5h4a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/><circle cx="12" cy="12" r="4"/>',
+  'arrow-left':'<path d="M20 12H4m6-6-6 6 6 6"/>',
+  headset:'<path d="M3 14v-2a9 9 0 0 1 18 0v4a3 3 0 0 1-3 3h-3"/><rect x="3" y="11" width="4" height="6" rx="1.5"/><rect x="17" y="11" width="4" height="6" rx="1.5"/><rect x="10" y="18" width="5" height="3" rx="1.5"/>',
+  'check-double':'<path d="m2 13 4 4L17 6m-5 11L23 6"/>',
+  'search-off':'<path d="M20 20l-4.2-4.2M3 3l18 18M8 4.4a7 7 0 0 1 9.6 9.6M4.4 8a7 7 0 0 0 9.6 9.6"/>',
+  'message-square':'<path d="M20 4H4a2 2 0 0 0-2 2v15l4-4h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2ZM7 9h10m-10 4h6"/>',
+  'user-round-check':'<circle cx="9" cy="8" r="4"/><path d="M2 21v-2a4 4 0 0 1 4-4h6m4 2 2 2 4-4"/>',
+  timer:'<circle cx="12" cy="14" r="7.5"/><path d="M10 2h4m-2 0v4m5.4 2.6L19 7m-7 4v3l2 1.5"/>',
+  sliders:'<path d="M4 7h5m4 0h7M4 17h9m4 0h3"/><circle cx="11" cy="7" r="2"/><circle cx="15" cy="17" r="2"/>',
+  funnel:'<path d="M3 5h18l-7 8v5l-4 2v-7L3 5Z"/>',
+  'list-checks':'<path d="m3 7 2 2 3-4m3 3h10M3 14l2 2 3-4m3 3h10"/>',
+  timeline:'<path d="M6 3v18m6-14h8m-8 10h8"/><circle cx="6" cy="7" r="2" fill="var(--surface,white)"/><circle cx="6" cy="17" r="2" fill="var(--surface,white)"/>',
+  'pie-chart':'<path d="M11 3a9 9 0 1 0 10 10H11V3Z"/><path d="M15 3.5A8.5 8.5 0 0 1 20.5 9H15V3.5Z"/>',
+  'phone-check':'<path d="M7 3H4a1 1 0 0 0-1 1 17 17 0 0 0 17 17 1 1 0 0 0 1-1v-3l-5-2-2 2a14 14 0 0 1-7-7l2-2-2-5Z"/><path d="m14 7 2 2 4-4"/>',
+  'inbox-tray':'<path d="M4 5h16l2 9v5H2v-5l2-9ZM2 14h6l2 2h4l2-2h6"/>',
   'message-circle':'<path d="M21 11.5a8.4 8.4 0 0 1-9 8.5 9 9 0 0 1-3.5-.7L4 20l.9-4A8.5 8.5 0 1 1 21 11.5Z"/>'
 };
 export function icon(name, size = 20) {
@@ -64,7 +78,10 @@ export function pageHead(_eyebrow, title, description, actions = '') {
 export function wizardForm(name, steps, submitLabel, { id = '', inline = false } = {}) {
   return `<form class="${inline ? 'admin-form wizard-form' : 'dialog-body admin-form wizard-form'}" data-form="${esc(name)}" novalidate>
     <input name="id" type="hidden" value="${esc(id)}">
-    <p class="wizard-progress" aria-live="polite">Etapa <strong data-step-current>1</strong> de <span data-step-total>${steps.length}</span></p>
+    <div class="wizard-progress-row">
+      <p class="wizard-progress" aria-live="polite">Etapa <strong data-step-current>1</strong> de <span data-step-total>${steps.length}</span></p>
+      <span class="wizard-progress-track" aria-hidden="true"><span></span></span>
+    </div>
     ${steps.map(([title, fields], index) => `<section class="wizard-step" data-step${index ? ' hidden' : ''}>
       <h3 tabindex="-1" class="wizard-step-title">${esc(title)}</h3>
       <div class="wizard-fields">${fields}</div>
