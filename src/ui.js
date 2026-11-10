@@ -1,0 +1,53 @@
+const paths = {
+  dashboard:'<rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/>',
+  inbox:'<path d="M21 11.5a8.4 8.4 0 0 1-9 8.5 9 9 0 0 1-3.5-.7L4 20l.9-4A8.5 8.5 0 1 1 21 11.5Z"/><path d="M8 12h8m-8 3h5"/>',
+  users:'<path d="M16 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2m19 0v-2a4 4 0 0 0-3-3.9M16 3.2a4 4 0 0 1 0 7.6"/><circle cx="9.5" cy="7" r="4"/>',
+  building:'<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 9h.01M12 9h.01M16 9h.01M8 13h.01M12 13h.01M16 13h.01m-6 8v-4h4v4M9 2h6"/>',
+  flow:'<rect x="8" y="2" width="8" height="5" rx="1"/><rect x="2" y="17" width="7" height="5" rx="1"/><rect x="15" y="17" width="7" height="5" rx="1"/><path d="M12 7v5m-6.5 5v-5h13v5"/>',
+  tag:'<path d="M20 13.5 13.5 20a2 2 0 0 1-2.8 0L4 13.3V4h9.3l6.7 6.7a2 2 0 0 1 0 2.8Z"/><circle cx="8.5" cy="8.5" r="1"/>',
+  leads:'<path d="M21 12a9 9 0 1 1-9-9m5 0v6h6m-6 0 4-4"/><path d="M8 15l3-3 2 2 3-3"/>',
+  chart:'<path d="M4 3v17h17M9 16v-4m5 4V7m5 9V5"/>',
+  whatsapp:'<path d="M20.5 11.6a8.6 8.6 0 0 1-8.7 8.6 8.7 8.7 0 0 1-3.9-.9L4 20.5l1-4a8.6 8.6 0 1 1 15.5-4.9Z"/><path d="M9 8c-.8.4-.8 1.4-.3 2.5.7 1.5 2.1 3 3.7 3.7 1.2.5 2.2.5 2.6-.3l.3-.7-2.3-1-1 .9c-1.1-.5-1.8-1.2-2.2-2.1l.8-.9-.9-2.2Z" stroke-width="1.35"/>',
+  settings:'<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1-2 2-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5v.2h-2.8V20a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1-2-2 .1-.1a1.7 1.7 0 0 0 .3-1.8A1.7 1.7 0 0 0 6 14h-.2v-2.8H6A1.7 1.7 0 0 0 7.5 10a1.7 1.7 0 0 0-.3-1.8l-.1-.1 2-2 .1.1a1.7 1.7 0 0 0 1.8.3A1.7 1.7 0 0 0 12 5v-.2h2.8V5A1.7 1.7 0 0 0 16 6.5a1.7 1.7 0 0 0 1.8-.3l.1-.1 2 2-.1.1a1.7 1.7 0 0 0-.3 1.8 1.7 1.7 0 0 0 1.5 1h.2v2.8H21a1.7 1.7 0 0 0-1.6 1.2Z" transform="translate(-1 -.5)"/>',
+  audit:'<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1m-6 6h6m-6 4h6m-6 4h4"/>',
+  shield:'<path d="M12 22s7-3 7-9V5l-7-3-7 3v8c0 6 7 9 7 9Z"/><path d="m9 12 2 2 4-4"/>',
+  arrow:'<path d="M4 12h15m-6-6 6 6-6 6"/>', chevron:'<path d="m9 18 6-6-6-6"/>', 'chevron-down':'<path d="m6 9 6 6 6-6"/>', 'arrow-up-right':'<path d="M6 18 18 6M8 6h10v10"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', calendar:'<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 10h16"/>',
+  check:'<path d="m5 12 4 4L19 6"/>', 'check-circle':'<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+  search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>', plus:'<path d="M12 5v14M5 12h14"/>', x:'<path d="m6 6 12 12M18 6 6 18"/>', menu:'<path d="M4 6h16M4 12h16M4 18h16"/>',
+  bell:'<path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8m-8 11a2 2 0 0 0 4 0"/>',
+  send:'<path d="m3 4 19 8-19 8 4-8-4-8Zm4 8h15"/>', transfer:'<path d="M4 8h15m-4-4 4 4-4 4m5 4H5m4-4-4 4 4 4"/>',
+  play:'<path d="m8 5 11 7-11 7Z"/>', activity:'<path d="M2 12h5l3-7 4 14 3-7h5"/>', sparkles:'<path d="M10 2 8 8l-6 2 6 2 2 6 2-6 6-2-6-2-2-6Zm8 13 1 3 3 1-3 1-1 3-1-3-3-1 3-1 1-3Z"/>',
+  link:'<path d="M10 13a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-2 2m2 6a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l2-2"/>',
+  edit:'<path d="M4 20h4l12-12-4-4L4 16v4Zm10-14 4 4"/>', more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  filter:'<path d="M4 6h16M7 12h10m-7 6h4"/>', download:'<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>', lock:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  phone:'<path d="M7 3H4a1 1 0 0 0-1 1 17 17 0 0 0 17 17 1 1 0 0 0 1-1v-3l-5-2-2 2a14 14 0 0 1-7-7l2-2-2-5Z"/>',
+  user:'<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v2"/>',
+  circle:'<circle cx="12" cy="12" r="8"/>', eye:'<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>',
+  logout:'<path d="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5m-1-9h12m-4-4 4 4-4 4"/>',
+  layers:'<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5m-18 4 9 5 9-5"/>',
+  'external-link':'<path d="M13 4h7v7m0-7-9 9m7 0v7H4V6h7"/>', qr:'<path d="M3 3h6v6H3zm12 0h6v6h-6zM3 15h6v6H3zm12 0h3v3h-3zm3 3h3v3m-9-9v3"/>',
+  save:'<path d="M5 3h12l4 4v14H3V3h2Zm2 0v6h10V3M7 21v-8h10v8"/>',
+  'message-circle':'<path d="M21 11.5a8.4 8.4 0 0 1-9 8.5 9 9 0 0 1-3.5-.7L4 20l.9-4A8.5 8.5 0 1 1 21 11.5Z"/>'
+};
+export function icon(name, size = 20) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] ?? paths.circle}</svg>`;
+}
+export const esc = (val = '') => String(val ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+export const initials = (name = '') => String(name).trim().split(/\s+/).slice(0,2).map(x => x[0] || '').join('').toUpperCase();
+export function avatar(name, size = 36) {
+  const c = Array.from(String(name ?? '')).reduce((a, x) => a + x.charCodeAt(0), 0) % 5;
+  return `<span class="avatar avatar-${c}" style="--avatar-size:${Number(size) || 36}px" aria-hidden="true">${esc(initials(name))}</span>`;
+}
+export function badge(label, tone = 'blue') { return `<span class="badge badge-${esc(tone)}"><i></i>${esc(label)}</span>`; }
+export function selectOptions(items, selected) {
+  return items.map(([id,label]) => `<option value="${esc(id)}"${String(id) === String(selected ?? '') ? ' selected' : ''}>${esc(label)}</option>`).join('');
+}
+export function pageHead(eyebrow, title, description, actions = '') {
+  return `<header class="page-head"><div><p class="eyebrow"><i></i>${esc(eyebrow)}</p><h1>${esc(title)}</h1><p class="page-description">${esc(description)}</p></div>${actions ? `<div class="page-actions">${actions}</div>` : ''}</header>`;
+}
+const date = new Intl.DateTimeFormat('pt-BR',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'});
+export const fmtDate = val => val && !Number.isNaN(new Date(val).valueOf()) ? date.format(new Date(val)) : '—';
+const time = new Intl.DateTimeFormat('pt-BR',{hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'});
+export const fmtTime = val => val && !Number.isNaN(new Date(val).valueOf()) ? time.format(new Date(val)) : '—';
