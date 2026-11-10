@@ -321,7 +321,7 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
   async function staticFile(req, res, url) {
     if (!['GET', 'HEAD'].includes(req.method)) throw new HttpError(405, 'Método não permitido.');
     const decoded = decodeURIComponent(url.pathname);
-    if (!['/', '/favicon.svg', '/favicon-3d.png'].includes(decoded) && !/^\/(src|brand)\/[a-zA-Z0-9_./-]+$/.test(decoded)) {
+    if (!['/', '/favicon.svg'].includes(decoded) && !/^\/(src|brand)\/[a-zA-Z0-9_./-]+$/.test(decoded)) {
       throw new HttpError(404, 'Página não encontrada.');
     }
     const file = resolve(staticRoot, decoded === '/' ? 'index.html' : '.' + decoded);

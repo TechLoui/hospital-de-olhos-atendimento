@@ -1,5 +1,5 @@
 import { can, currentUser, getMetrics, getVisibleConversations } from './operations.js';
-import { avatar, badge, esc, fmtDate, fmtTime, icon } from './ui.js';
+import { avatar, badge, esc, fmtDate, fmtTime, icon, icon3d } from './ui.js';
 
 const number = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
 const localDay = new Intl.DateTimeFormat('pt-BR', {
@@ -27,64 +27,32 @@ function dashboardActions(state, days) {
 
 function renderHero(user) {
   const firstName = user?.name.trim().split(/\s+/)[0];
-  return `<section class="hero reveal">
-    <div class="hero-copy">
-      <h2>Olá${firstName ? `, ${esc(firstName)}` : ''}.</h2>
-      <p>Veja o movimento das filas e acompanhe os atendimentos da sua equipe.</p>
-      <button type="button" class="hero-link" data-page="inbox">Abrir central de atendimento ${icon('arrow', 16)}</button>
+  return `<section class="lente-hero reveal" aria-labelledby="dashboard-greeting">
+    <div class="lente-hero-copy">
+      <h2 id="dashboard-greeting">Olá${firstName ? `, ${esc(firstName)}` : ''}.</h2>
+      <p>Acompanhe as filas e organize os atendimentos da sua equipe em um só lugar.</p>
+      <button type="button" class="lente-hero-link" data-page="inbox">Abrir caixa de entrada ${icon('arrow', 17)}</button>
     </div>
-    <svg class="hero-art hero-art-fallback" viewBox="0 0 480 224" fill="none" aria-hidden="true">
-      <defs>
-        <pattern id="hero-dots" width="16" height="16" patternUnits="userSpaceOnUse">
-          <circle cx="2" cy="2" r="1" fill="#B2C7DC" opacity=".32"/>
-        </pattern>
-        <linearGradient id="hero-art-light" x1="0" y1="0" x2="480" y2="150" gradientUnits="userSpaceOnUse">
-          <stop stop-color="#A6BCD4" stop-opacity="0"/>
-          <stop offset=".46" stop-color="#A6BCD4" stop-opacity=".3"/>
-          <stop offset="1" stop-color="#D9E8F6" stop-opacity=".69"/>
-        </linearGradient>
-      </defs>
-      <path d="M223 0h257v224H137Z" fill="url(#hero-dots)"/>
-      <g stroke="url(#hero-art-light)">
-        <circle cx="319" cy="112" r="85"/>
-        <circle cx="319" cy="112" r="110"/>
-        <circle cx="319" cy="112" r="135" stroke-dasharray="3 6"/>
-        <circle cx="319" cy="112" r="158" opacity=".55"/>
-        <ellipse cx="319" cy="112" rx="172" ry="62" transform="rotate(-23 319 112)"/>
-        <ellipse cx="319" cy="112" rx="172" ry="62" transform="rotate(23 319 112)" opacity=".65"/>
-        <path d="M319 0v224M102 112h378" opacity=".55"/>
-      </g>
-      <g transform="translate(261 54) scale(1.82)" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M45 15V9a7 7 0 0 0-7-7H26a7 7 0 0 0-7 7v10H9a7 7 0 0 0-7 7v12a7 7 0 0 0 7 7h8c15 0 28-5 33.8-17.8" stroke="#A3BFD9" opacity=".85"/>
-        <path d="M19 50v5a7 7 0 0 0 7 7h12a7 7 0 0 0 7-7V45h10a7 7 0 0 0 7-7V26a7 7 0 0 0-7-7h-8c-15 0-28 5-33.8 17.8" stroke="#D1BBA1" opacity=".8"/>
-        <path d="M34.83 25.71a1.9 1.9 0 1 0 2.53 2.61 6 6 0 1 1-2.53-2.61Z" fill="#A3BFD9" opacity=".72"/>
-      </g>
-      <circle cx="213" cy="86" r="3.4" fill="#D1BBA1"/>
-      <circle cx="421" cy="152" r="3" fill="#8DAFCD"/>
-      <circle cx="381" cy="39" r="3" fill="#D1BBA1"/>
-      <circle cx="277" cy="207" r="2.5" fill="#8DAFCD"/>
-      <path d="M442 72v12m-6-6h12m-248 82v10m-5-5h10" stroke="#B2C7DC" stroke-linecap="round" opacity=".64"/>
-    </svg>
-    <div class="hero-image" aria-hidden="true"></div>
+    <div class="lente-hero-mark" aria-hidden="true">
+      <img src="/brand/mark-3d.svg" width="220" height="220" alt="">
+    </div>
   </section>`;
 }
 
 function renderStats(metrics, days) {
   const period = `Nos últimos ${days} dias`;
   const stats = [
-    ['Recebidos', metrics.received, 'inbox', 'blue', period],
-    ['Em atendimento', metrics.active, 'activity', 'green', 'Com atendente designado'],
-    ['Na fila', metrics.queued, 'clock', 'amber', 'Aguardando disponibilidade'],
-    ['Encerrados', metrics.closed, 'check-circle', 'violet', period],
+    ['received', 'Recebidos', metrics.received, 'message', 'inbox', period],
+    ['active', 'Em atendimento', metrics.active, 'headset', 'activity', 'Com atendente designado'],
+    ['queued', 'Na fila', metrics.queued, 'clock', 'clock', 'Aguardando atendimento'],
+    ['closed', 'Encerrados', metrics.closed, 'check', 'check-circle', period],
   ];
-  return `<section class="stat-grid dashboard-stats" aria-label="Indicadores de atendimento">
-    ${stats.map(([label, value, glyph, tone, detail]) => `<article class="stat-card reveal">
-      <div class="stat-copy">
-        <p class="stat-label">${label}</p>
-        <strong class="stat-value">${number.format(value)}</strong>
-        <small class="stat-detail">${detail}</small>
-      </div>
-      <span class="stat-icon stat-${tone}" aria-hidden="true">${icon(glyph, 19)}<span class="stat-art"></span></span>
+  return `<section class="lente-metrics" aria-label="Indicadores de atendimento">
+    ${stats.map(([key, label, value, glyph, fallback, detail]) => `<article class="lente-metric reveal" data-metric="${key}">
+      <h2>${label}</h2>
+      <p class="lente-metric-value">${number.format(value)}</p>
+      <p class="lente-metric-detail">${detail}</p>
+      <span class="lente-metric-icon" aria-hidden="true">${icon3d(glyph, 72, fallback)}</span>
     </article>`).join('')}
   </section>`;
 }
@@ -115,9 +83,9 @@ function renderChart(metrics) {
     ['received', 'recebidos', '#4777A5', ''],
     ['closed', 'encerrados', '#A58664', ' stroke-dasharray="4 4"'],
   ];
-  const replySummary = avgFirstResponseMinutes === null ? 'Sem respostas no período' :
-    `1ª resposta em ${number.format(avgFirstResponseMinutes)} min, em média`;
-  return `<section class="panel chart-panel reveal">
+  const firstResponse = avgFirstResponseMinutes === null ? '—' : `${number.format(avgFirstResponseMinutes)} min`;
+  const withinSla = slaPercent === null ? '—' : `${number.format(slaPercent)}%`;
+  return `<section class="panel chart-panel lente-chart reveal">
     <div class="panel-head">
       <div><h2>Volume de atendimentos</h2><p>Entradas e encerramentos por dia</p></div>
       <div class="chart-legend" aria-hidden="true">
@@ -153,30 +121,33 @@ function renderChart(metrics) {
           text-anchor="middle" fill="#64748B" font-size="11">${dayLabel(daily[index].date)}</text>`).join('')}
       </svg>
     </div>
-    <div class="chart-footer">
-      <span>${icon('clock', 14)} ${replySummary}</span>
-      ${slaPercent === null ? '' : `<span>${icon('check-circle', 14)} ${number.format(slaPercent)}% de respostas dentro da meta</span>`}
-    </div>
+    <dl class="lente-chart-summary">
+      <div><dt>${icon('clock', 16)} Tempo médio da 1ª resposta</dt><dd>${firstResponse}</dd></div>
+      <div><dt>${icon('check-circle', 16)} Respostas dentro da meta</dt><dd>${withinSla}</dd></div>
+    </dl>
   </section>`;
 }
 
 function renderQueues(departments) {
   const pending = [...departments].sort((a, b) => b.queued - a.queued || b.active - a.active);
-  const largestQueue = Math.max(1, ...pending.map((department) => department.queued));
-  return `<section class="panel queue-panel reveal">
-    <div class="panel-head"><div><h2>Filas por departamento</h2><p>Conversas aguardando atendimento</p></div></div>
-    ${pending.length ? `<div class="queue-list">
-      ${pending.map(({ name, color, queued, active }) => {
-        const safeColor = /^#[\da-f]{6}$/i.test(color) ? color : '#5179a0';
-        return `<div class="queue-row">
+  const busiest = Math.max(1, ...pending.map((department) => department.active + department.queued));
+  return `<section class="panel queue-panel lente-queues reveal">
+    <div class="panel-head"><div><h2>Filas por departamento</h2><p>Situação atual por setor</p></div></div>
+    ${pending.length ? `<ul class="queue-list">
+      ${pending.map(({ name, queued, active }) => `<li class="queue-row">
           <div class="queue-heading">
-            <strong><i style="background:${safeColor}"></i>${esc(name)}</strong>
-            <span><strong>${number.format(queued)}</strong> na fila</span>
+            <strong>${esc(name)}</strong>
+            <span>${number.format(active)} em atendimento <b>${number.format(queued)} na fila</b></span>
           </div>
-          <div class="queue-track" aria-hidden="true"><div class="queue-fill" style="width:${queued / largestQueue * 100}%;background:${safeColor}"></div></div>
-          <div class="queue-meta">${number.format(active)} em atendimento</div>
-        </div>`;
-      }).join('')}
+          <div class="queue-track" aria-hidden="true">
+            <i class="lente-queue-active" style="width:${active / busiest * 100}%"></i>
+            <i class="lente-queue-wait" style="width:${queued / busiest * 100}%"></i>
+          </div>
+        </li>`).join('')}
+    </ul>
+    <div class="lente-queue-key" aria-hidden="true">
+      <span><i class="lente-queue-active"></i> Em atendimento</span>
+      <span><i class="lente-queue-wait"></i> Na fila</span>
     </div>` : '<div class="empty-state"><p>Nenhum departamento disponível.</p></div>'}
   </section>`;
 }
@@ -185,15 +156,15 @@ function renderRecent(state) {
   const conversations = getVisibleConversations(state)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 5);
   const today = localDay.format(new Date());
-  return `<section class="panel recent-panel reveal">
+  return `<section class="panel recent-panel lente-recent reveal">
     <div class="panel-head">
       <div><h2>Atendimentos recentes</h2><p>Últimas conversas recebidas</p></div>
       <button type="button" class="btn btn-secondary" data-page="inbox">Ver todos ${icon('arrow', 15)}</button>
     </div>
     ${conversations.length ? `<div class="table-wrap"><table class="data-table">
       <thead><tr>
-        <th scope="col">Contato</th><th scope="col">Departamento</th><th scope="col">Atendente</th>
-        <th scope="col">Status</th><th scope="col">Entrada</th><th scope="col"><span class="sr-only">Ações</span></th>
+        <th scope="col">Contato</th><th scope="col" class="lente-col-dept">Departamento</th><th scope="col" class="lente-col-agent">Atendente</th>
+        <th scope="col">Status</th><th scope="col" class="lente-col-time">Entrada</th><th scope="col"><span class="sr-only">Ações</span></th>
       </tr></thead>
       <tbody>${conversations.map((conversation) => {
         const { id, name, departmentId, agentId, status, createdAt } = conversation;
@@ -201,10 +172,10 @@ function renderRecent(state) {
         const agent = state.users.find((item) => item.id === agentId)?.name;
         const arrival = localDay.format(new Date(createdAt)) === today ? fmtTime(createdAt) : fmtDate(createdAt);
         return `<tr>
-          <td><div class="person-cell">${avatar(name, 32)}<strong>${esc(name)}</strong></div></td>
-          <td>${esc(department ?? '—')}</td><td>${esc(agent ?? 'Aguardando atribuição')}</td>
+          <td><div class="person-cell">${avatar(name, 32)}<div><strong>${esc(name)}</strong><small class="lente-person-dept">${esc(department ?? '')}</small></div></div></td>
+          <td class="lente-col-dept">${esc(department ?? '—')}</td><td class="lente-col-agent">${esc(agent ?? 'Aguardando atribuição')}</td>
           <td>${badge(...(statuses[status] ?? ['—', 'gray']))}</td>
-          <td><time datetime="${esc(createdAt)}" title="${esc(fmtDate(createdAt))}">${esc(arrival)}</time></td>
+          <td class="lente-col-time"><time datetime="${esc(createdAt)}" title="${esc(fmtDate(createdAt))}">${esc(arrival)}</time></td>
           <td><button type="button" class="table-action" data-action="conversation" data-id="${esc(id)}" aria-label="Abrir conversa de ${esc(name)}">${icon('chevron', 17)}</button></td>
         </tr>`;
       }).join('')}</tbody>
@@ -215,14 +186,14 @@ function renderRecent(state) {
 export function renderDashboard(state, days = 7) {
   const period = [7, 14, 30].includes(Number(days)) ? Number(days) : 7;
   const metrics = getMetrics(state, period);
-  return `<div class="dashboard">
+  return `<div class="dashboard lente-dashboard">
     <header class="page-head dashboard-head reveal">
       <div><h1>Visão geral</h1><p class="page-description">Acompanhe a operação de atendimento do hospital.</p></div>
       <div class="page-actions">${dashboardActions(state, period)}</div>
     </header>
     ${renderHero(currentUser(state))}
     ${renderStats(metrics, period)}
-    <div class="dashboard-grid">${renderChart(metrics)}${renderQueues(metrics.departments)}</div>
+    <div class="dashboard-grid lente-detail-grid">${renderChart(metrics)}${renderQueues(metrics.departments)}</div>
     ${renderRecent(state)}
   </div>`;
 }

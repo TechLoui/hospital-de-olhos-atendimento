@@ -1,5 +1,5 @@
 import { currentUser, getVisibleConversations, can } from './operations.js';
-import { icon, esc, avatar, badge, selectOptions, pageHead, fmtTime, wizardForm } from './ui.js';
+import { icon, icon3d, esc, avatar, badge, selectOptions, pageHead, fmtTime, wizardForm } from './ui.js';
 
 const statuses = { active: ['Em atendimento','blue'], queued: ['Na fila','amber'], closed: ['Encerrado','gray'] };
 const statusBadge = status => badge(...(statuses[status] ?? statuses.queued));
@@ -63,7 +63,7 @@ export function renderInbox(state, view) {
         </div>
         ${canReply ? `<form class="chat-composer" data-form="reply"><input type="hidden" name="id" value="${esc(selected.id)}"><label class="sr-only" for="message">Mensagem</label><input id="message" name="text" required maxlength="2000" autocomplete="off" placeholder="Digite sua mensagem…"><button class="btn btn-primary" aria-label="Enviar mensagem">${icon('send',18)} <span>Enviar</span></button></form>` :
           `<div class="chat-readonly">${icon('lock',16)} ${selected.status === 'closed' ? 'Este atendimento foi encerrado.' : selected.status === 'queued' ? 'Aguarde a atribuição para responder.' : canOperate && whatsapp ? 'A janela de 24 horas fechou. Uma nova mensagem do contato permite responder.' : 'O atendente responsável pode responder.'}</div>`}
-      </article>` : `<article class="inbox-empty empty-state">${icon('inbox',32)}<h2>Selecione uma conversa</h2><p>O histórico e as ações do atendimento aparecem aqui.</p></article>`}
+      </article>` : `<article class="inbox-empty empty-state">${icon3d('message', 72, 'inbox')}<h2>Selecione uma conversa</h2><p>O histórico e as ações do atendimento aparecem aqui.</p></article>`}
     </section>`;
 }
 

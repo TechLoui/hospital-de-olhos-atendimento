@@ -1,16 +1,16 @@
 import { initialState, applyAction, can, currentUser, getVisibleConversations, getVisibleLeads } from './operations.js';
 import { icon, esc, avatar, fmtDate } from './ui.js';
 import { renderInbox, renderOperationModal } from './inbox.js';
-import { renderAdmin, renderAdminModal, adminStyles } from './admin-views.js';
+import { renderAdmin, renderAdminModal } from './admin-views.js';
 import { renderDashboard } from './dashboard.js';
 import { discoverProduction, productionClient, watchProductionState } from './production-client.js';
 import { renderAccountProfile, renderLogin, renderPasswordDialog, renderPasswordGate, renderPasswordReset, renderStartup } from './login.js';
 
 const root = document.querySelector('#app');
 const modal = document.querySelector('#modal');
-const style = document.createElement('style');
-style.textContent = adminStyles;
-document.head.append(style);
+const iconSheet = new Image();
+iconSheet.onload = () => document.documentElement.classList.add('icon-sheet-ready');
+iconSheet.src = '/brand/icons-3d-v2.png';
 const key = 'ho-atendimento-demo-v1';
 const sessionKey = key + '-profile';
 let state, profileId, stream, sessionProbe, selectedHistory, historyRequest;
@@ -45,6 +45,7 @@ function applyTheme() {
   const dark = themePreference === 'dark' || (themePreference === 'system' && systemTheme.matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.documentElement.dataset.themePreference = themePreference;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#111b27' : '#f2f5f8');
   const trigger = root.querySelector('.theme-toggle');
   if (trigger) {
     const label = `Tema atual: ${themeLabel[themePreference]}. Alterar tema`;
@@ -102,7 +103,7 @@ const groups = [
   ['GESTÃO', [['team','Equipe e usuários','users','manageUsers'],['roles','Perfis e permissões','shield','manageUsers'],['departments','Departamentos','building','manageDepartments'],['flow','Pré-atendimento','flow','manageFlow'],['categories','Motivos de encerramento','tag','manageCategories']]],
   ['CONFIGURAÇÕES', [['whatsapp','WhatsApp','whatsapp','manageSettings'],['settings','Preferências','settings','manageSettings'],['audit','Auditoria','audit','viewAudit']]]
 ];
-const roleText = {admin:'Administradora',supervisor:'Supervisão',agent:'Atendimento'};
+const roleText = {admin:'Administração',supervisor:'Supervisão',agent:'Atendimento'};
 const activePage = () => groups.flatMap(([,items]) => items).find(([key]) => key === view.page);
 function allowed(page) {
   const item = groups.flatMap(([,items]) => items).find(([key]) => key === page);
@@ -133,21 +134,38 @@ window.addEventListener('storage', e => {
 
 function go(page,id) {
   if (!allowed(page)) return;
+  const fromMenu = view.menu;
   if (page !== view.page || id) { view.tab = 'all'; view.query = ''; view.department = ''; }
   view.page = page;
   view.selected = id || null;
   view.menu = false;
   history.replaceState(null,'','#' + page + (id ? '/' + id : ''));
   render();
+  if (fromMenu) root.querySelector('#main')?.focus({ preventScroll: true });
   if (page !== 'inbox') window.scrollTo({top:0});
 }
+
+function setMobileMenu(open) {
+  view.menu = open;
+  render();
+  const selector = open ? '#sidebar [aria-current="page"], #sidebar .nav-item' : '.mobile-menu';
+  const active = open && root.querySelector('#sidebar [aria-current="page"]');
+  (active || root.querySelector(selector))?.focus();
+}
+
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && view.menu && !modal.open) {
+    event.preventDefault();
+    setMobileMenu(false);
+  }
+});
 
 function sidebar(actor,queued) {
   const channelStatus = state.whatsapp?.connected === true ? 'Conectado'
     : state.whatsapp?.configured === true ? 'Configurado' : 'Não conectado';
   return `<aside class="sidebar" id="sidebar" aria-label="Menu principal">
     <button class="brand" data-page="dashboard" aria-label="Hospital de Olhos de Rio Verde: visão geral">
-      <span class="brand-icon"><img src="/brand/symbol.svg" width="29" height="29" alt=""></span>
+      <span class="brand-icon"><img src="/brand/mark-3d.svg" width="37" height="37" alt=""></span>
       <span><strong>Hospital de Olhos</strong><small>RIO VERDE</small></span>
     </button>
     <nav class="side-nav">${groups.map(([label,items]) => {
@@ -186,12 +204,12 @@ function render(preserveSearch = false) {
   const cursor = preserveSearch ? document.activeElement?.selectionStart : null;
   const page = view.page === 'dashboard' ? renderDashboard(state, view.dashboardDays)
     : view.page === 'inbox' ? renderInbox(inboxState(),view) : renderAdmin(view.page,state,{reportDays:view.reportDays});
-  root.innerHTML = `<div class="app-shell ${view.menu ? 'menu-open' : ''}">
+  root.innerHTML = `<div class="app-shell lente-shell ${view.menu ? 'menu-open' : ''}">
     ${sidebar(actor,queued)}
-    <button class="nav-scrim" data-action="menu" aria-label="Fechar menu"></button>
+    <button class="nav-scrim" data-action="menu" aria-hidden="true" tabindex="-1"></button>
     <div class="main-shell">
       <header class="topbar">
-        <div class="breadcrumb"><button class="icon-button mobile-menu" aria-label="Abrir menu" aria-controls="sidebar" aria-expanded="${view.menu}" data-action="menu">${icon('menu',21)}</button>
+        <div class="breadcrumb"><button class="icon-button mobile-menu" aria-label="${view.menu ? 'Fechar menu' : 'Abrir menu'}" aria-controls="sidebar" aria-expanded="${view.menu}" data-action="menu">${icon('menu',21)}</button>
           <span class="crumb-home">Central de atendimento</span>${icon('chevron',13)}<strong>${esc(activePage()?.[1] ?? 'Visão geral')}</strong>
         </div>
         <div class="top-actions">
@@ -204,7 +222,7 @@ function render(preserveSearch = false) {
         </div>
       </header>
       <main id="main" tabindex="-1" class="main-content">${page}</main>
-      <footer class="workspace-footer"><span>Hospital de Olhos de Rio Verde</span><span>Central de Atendimento</span></footer>
+      <footer class="workspace-footer"><span class="workspace-signature"><img src="/brand/symbol.svg" width="16" height="16" alt=""> Hospital de Olhos de Rio Verde</span><span>Central de Atendimento</span></footer>
     </div>
   </div>`;
   const chat = document.querySelector('#chat-history');
@@ -741,7 +759,7 @@ document.addEventListener('click', async e => {
   try {
     if (page) { if (modal.open) modal.close(); go(page); return; }
     switch (action) {
-      case 'menu': view.menu = !view.menu; render(); break;
+      case 'menu': setMobileMenu(!view.menu); break;
       case 'modal': openModal(modalName,id); break;
       case 'close-modal': modal.close(); break;
       case 'conversation':

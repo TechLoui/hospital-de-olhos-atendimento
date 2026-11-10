@@ -58,4 +58,4 @@ O primeiro contato recebe o menu salvo no pré-atendimento. A seleção encaminh
 
 ## Identidade visual
 
-Os SVGs da marca, a arte 3D e a folha de ícones com transparência ficam em `public/brand/`. O favicon 3D fica em `public/favicon-3d.png`. Os ativos 3D foram criados com a ferramenta integrada de geração de imagens, usando a cruz azul com olho e acabamento em bronze como referência visual. A folha reúne balão, headset, relógio e confirmação. Manrope e Fraunces são servidas localmente, junto com suas licenças.
+O símbolo em relevo e o favicon usam `public/brand/mark-3d.svg`, que mantém os traços da versão plana `symbol.svg`. A folha de ícones `icons-3d-v2.png` foi gerada com a ferramenta integrada de imagem. Ela combina cerâmica fosca em azul e taupe com nove pictogramas para conversas, atendimento, fila, conclusão, equipe, departamentos, fluxos, relatórios e permissões. Manrope e Fraunces são servidas localmente, junto com suas licenças.
