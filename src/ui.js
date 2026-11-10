@@ -29,6 +29,10 @@ const paths = {
   layers:'<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5m-18 4 9 5 9-5"/>',
   'external-link':'<path d="M13 4h7v7m0-7-9 9m7 0v7H4V6h7"/>', qr:'<path d="M3 3h6v6H3zm12 0h6v6h-6zM3 15h6v6H3zm12 0h3v3h-3zm3 3h3v3m-9-9v3"/>',
   save:'<path d="M5 3h12l4 4v14H3V3h2Zm2 0v6h10V3M7 21v-8h10v8"/>',
+  sun:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/>',
+  moon:'<path d="M20.6 15.4a9 9 0 0 1-12-12 9 9 0 1 0 12 12Z"/>',
+  monitor:'<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
+  camera:'<path d="M8 5l1.5-2h5L16 5h4a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/><circle cx="12" cy="12" r="4"/>',
   'message-circle':'<path d="M21 11.5a8.4 8.4 0 0 1-9 8.5 9 9 0 0 1-3.5-.7L4 20l.9-4A8.5 8.5 0 1 1 21 11.5Z"/>'
 };
 export function icon(name, size = 20) {
@@ -36,16 +40,35 @@ export function icon(name, size = 20) {
 }
 export const esc = (val = '') => String(val ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const initials = (name = '') => String(name).trim().split(/\s+/).slice(0,2).map(x => x[0] || '').join('').toUpperCase();
-export function avatar(name, size = 36) {
+export function avatar(name, size = 36, photo) {
   const c = Array.from(String(name ?? '')).reduce((a, x) => a + x.charCodeAt(0), 0) % 5;
-  return `<span class="avatar avatar-${c}" style="--avatar-size:${Number(size) || 36}px" aria-hidden="true">${esc(initials(name))}</span>`;
+  const safePhoto = typeof photo === 'string' && (/^\/api\/avatars\/[a-zA-Z0-9_-]+\?v=[a-zA-Z0-9_-]+$/.test(photo)
+    || /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(photo));
+  const content = safePhoto ? `<img src="${esc(photo)}" alt="" width="${Number(size) || 36}" height="${Number(size) || 36}">` : esc(initials(name));
+  return `<span class="avatar avatar-${c}" style="--avatar-size:${Number(size) || 36}px" aria-hidden="true">${content}</span>`;
 }
 export function badge(label, tone = 'blue') { return `<span class="badge badge-${esc(tone)}"><i></i>${esc(label)}</span>`; }
 export function selectOptions(items, selected) {
   return items.map(([id,label]) => `<option value="${esc(id)}"${String(id) === String(selected ?? '') ? ' selected' : ''}>${esc(label)}</option>`).join('');
 }
-export function pageHead(eyebrow, title, description, actions = '') {
-  return `<header class="page-head"><div><p class="eyebrow"><i></i>${esc(eyebrow)}</p><h1>${esc(title)}</h1><p class="page-description">${esc(description)}</p></div>${actions ? `<div class="page-actions">${actions}</div>` : ''}</header>`;
+export function pageHead(_eyebrow, title, description, actions = '') {
+  return `<header class="page-head"><div><h1>${esc(title)}</h1><p class="page-description">${esc(description)}</p></div>${actions ? `<div class="page-actions">${actions}</div>` : ''}</header>`;
+}
+
+export function wizardForm(name, steps, submitLabel, { id = '', inline = false } = {}) {
+  return `<form class="${inline ? 'admin-form wizard-form' : 'dialog-body admin-form wizard-form'}" data-form="${esc(name)}" novalidate>
+    <input name="id" type="hidden" value="${esc(id)}">
+    <p class="wizard-progress" aria-live="polite">Etapa <strong data-step-current>1</strong> de <span data-step-total>${steps.length}</span></p>
+    ${steps.map(([title, fields], index) => `<section class="wizard-step" data-step${index ? ' hidden' : ''}>
+      <h3 tabindex="-1" class="wizard-step-title">${esc(title)}</h3>
+      <div class="wizard-fields">${fields}</div>
+      <div class="wizard-actions">
+        ${index ? '<button type="button" class="btn btn-secondary" data-step-prev>Voltar</button>' : inline ? '' : '<button type="button" class="btn btn-secondary" data-action="close-modal">Cancelar</button>'}
+        ${index === steps.length - 1 ? `<button type="submit" class="btn btn-primary">${esc(submitLabel)}</button>` :
+          `<button type="button" class="btn btn-primary" data-step-next>Continuar ${icon('arrow', 16)}</button>`}
+      </div>
+    </section>`).join('')}
+  </form>`;
 }
 const date = new Intl.DateTimeFormat('pt-BR',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'America/Sao_Paulo'});
 export const fmtDate = val => val && !Number.isNaN(new Date(val).valueOf()) ? date.format(new Date(val)) : '—';

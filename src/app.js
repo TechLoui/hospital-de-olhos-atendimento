@@ -1,8 +1,10 @@
 import { initialState, applyAction, can, currentUser, getVisibleConversations, getVisibleLeads } from './operations.js';
-import { icon, esc, avatar, badge, fmtDate } from './ui.js';
+import { icon, esc, avatar, fmtDate } from './ui.js';
 import { renderInbox, renderOperationModal } from './inbox.js';
 import { renderAdmin, renderAdminModal, adminStyles } from './admin-views.js';
 import { renderDashboard } from './dashboard.js';
+import { discoverProduction, productionClient, watchProductionState } from './production-client.js';
+import { renderAccountProfile, renderLogin, renderPasswordDialog, renderPasswordGate, renderPasswordReset, renderStartup } from './login.js';
 
 const root = document.querySelector('#app');
 const modal = document.querySelector('#modal');
@@ -11,8 +13,76 @@ style.textContent = adminStyles;
 document.head.append(style);
 const key = 'ho-atendimento-demo-v1';
 const sessionKey = key + '-profile';
-let profileId;
-try { profileId = sessionStorage.getItem(sessionKey); } catch {}
+let state, profileId, stream, sessionProbe, selectedHistory, historyRequest;
+let runtime = 'checking';
+let connection = 'connecting';
+let sessionEpoch = 0;
+let pendingMutations = 0;
+let signingOut = false;
+let changingPassword = false;
+const isProduction = () => runtime === 'production';
+const themeKey = 'ho-atendimento-theme';
+const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const themeOptions = ['system', 'light', 'dark'];
+const themeLabel = { system: 'Automático', light: 'Claro', dark: 'Escuro' };
+const themeGlyph = {
+  system: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
+  light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4"/>',
+  dark: '<path d="M20.7 14.4A8.9 8.9 0 1 1 9.6 3.3a7.1 7.1 0 0 0 11.1 11.1Z"/>',
+};
+let themePreference = 'system';
+try {
+  const saved = localStorage.getItem(themeKey);
+  if (themeOptions.includes(saved)) themePreference = saved;
+} catch {}
+
+function themeButtonContent() {
+  return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${themeGlyph[themePreference]}</svg>`;
+}
+
+function applyTheme() {
+  const dark = themePreference === 'dark' || (themePreference === 'system' && systemTheme.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.documentElement.dataset.themePreference = themePreference;
+  const trigger = root.querySelector('.theme-toggle');
+  if (trigger) {
+    const label = `Tema atual: ${themeLabel[themePreference]}. Alterar tema`;
+    trigger.innerHTML = themeButtonContent();
+    trigger.title = label;
+    trigger.setAttribute('aria-label', label);
+  }
+}
+
+function cycleTheme() {
+  themePreference = themeOptions[(themeOptions.indexOf(themePreference) + 1) % themeOptions.length];
+  try { localStorage.setItem(themeKey, themePreference); } catch {}
+  applyTheme();
+}
+
+systemTheme.addEventListener('change', applyTheme);
+applyTheme();
+
+const revealObserver = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries, observer) => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    entry.target.classList.add('is-visible');
+    observer.unobserve(entry.target);
+  }
+}, { threshold: 0.06 }) : null;
+document.documentElement.classList.toggle('reveal-ready', Boolean(revealObserver && !reducedMotion.matches));
+let lastRevealPage;
+
+function revealContent() {
+  revealObserver?.disconnect();
+  const observe = revealObserver && !reducedMotion.matches && lastRevealPage !== view.page;
+  lastRevealPage = view.page;
+  for (const node of root.querySelectorAll('.reveal')) {
+    if (observe) revealObserver.observe(node);
+    else node.classList.add('is-visible');
+  }
+}
+
 function loadState(value) {
   try {
     const data = JSON.parse(value || 'null');
@@ -26,7 +96,6 @@ function loadState(value) {
   return seed;
 }
 function savedState() { try { return localStorage.getItem(key); } catch { return null; } }
-let state = loadState(savedState());
 const view = { page:'dashboard', selected:null, tab:'all', query:'', department:'', reportDays:7, dashboardDays:7, menu:false };
 const groups = [
   ['OPERAÇÃO', [['dashboard','Visão geral','dashboard'],['inbox','Caixa de entrada','inbox'],['leads','Leads','leads','viewLeads'],['reports','Relatórios','chart','viewReports']]],
@@ -40,14 +109,27 @@ function allowed(page) {
   return !!item && (!item[3] || can(state,item[3]));
 }
 function locationToView() {
+  if (!state || state.mustChangePassword) return;
   const [page,id] = location.hash.slice(1).split('/');
   view.page = allowed(page) ? page : currentUser(state).role === 'agent' ? 'inbox' : 'dashboard';
   view.selected = view.page === 'inbox' && id && getVisibleConversations(state).some(c => c.id === id) ? id : null;
   view.menu = false;
 }
-locationToView();
-window.addEventListener('hashchange', () => { locationToView(); render(); });
-window.addEventListener('storage', e => { if (e.key === key) { state = loadState(e.newValue); if (!allowed(view.page)) locationToView(); render(); } });
+window.addEventListener('hashchange', () => {
+  if (!state || state.mustChangePassword) return;
+  locationToView();
+  render();
+});
+window.addEventListener('storage', e => {
+  if (e.key === themeKey) {
+    themePreference = themeOptions.includes(e.newValue) ? e.newValue : 'system';
+    applyTheme();
+  }
+  if (runtime === 'demo' && e.key === key) {
+    state = loadState(e.newValue);
+    render();
+  }
+});
 
 function go(page,id) {
   if (!allowed(page)) return;
@@ -61,6 +143,8 @@ function go(page,id) {
 }
 
 function sidebar(actor,queued) {
+  const channelStatus = state.whatsapp?.connected === true ? 'Conectado'
+    : state.whatsapp?.configured === true ? 'Configurado' : 'Não conectado';
   return `<aside class="sidebar" id="sidebar" aria-label="Menu principal">
     <button class="brand" data-page="dashboard" aria-label="Hospital de Olhos de Rio Verde: visão geral">
       <span class="brand-icon"><img src="/brand/symbol.svg" width="29" height="29" alt=""></span>
@@ -71,19 +155,37 @@ function sidebar(actor,queued) {
       return menu.length ? `<div class="nav-group"><p>${label}</p>${menu.map(([id,name,symbol]) => `<button class="nav-item ${view.page === id ? 'is-active' : ''}" data-page="${id}" ${view.page === id ? 'aria-current="page"' : ''}>${icon(symbol,18)}<span>${name}</span>${id === 'inbox' && queued ? `<small>${queued}</small>` : ''}</button>`).join('')}</div>` : '';
     }).join('')}</nav>
     <div class="sidebar-foot">
-      ${can(state,'manageSettings') ? `<button class="channel-card" data-page="whatsapp"><span class="channel-icon">${icon('whatsapp',19)}</span><span><strong>WhatsApp Business</strong><small><i></i> Não conectado</small></span>${icon('chevron',14)}</button>` : ''}
-      <button class="side-profile" data-action="modal" data-modal="profile">${avatar(actor.name,35)}<span><strong>${esc(actor.name)}</strong><small>${roleText[actor.role]}</small></span>${icon('chevron-down',15)}</button>
+      ${can(state,'manageSettings') ? `<button class="channel-card" data-page="whatsapp"><span class="channel-icon">${icon('whatsapp',19)}</span><span><strong>WhatsApp Business</strong><small class="${state.whatsapp?.connected ? 'channel-connected' : ''}"><i></i> ${channelStatus}</small></span>${icon('chevron',14)}</button>` : ''}
+      <button class="side-profile" data-action="modal" data-modal="profile">${avatar(actor.name,35,actor.avatarUrl)}<span><strong>${esc(actor.name)}</strong><small>${roleText[actor.role]}</small></span>${icon('chevron-down',15)}</button>
     </div>
   </aside>`;
 }
 
+const connectionText = { connecting: 'Conectando', live: 'Ao vivo', reconnecting: 'Reconectando' };
+
+function setConnection(value) {
+  if (connection === value) return;
+  connection = value;
+  const badge = root.querySelector('[data-connection]');
+  if (badge) {
+    badge.dataset.connection = value;
+    badge.lastElementChild.textContent = connectionText[value];
+  }
+}
+
 function render(preserveSearch = false) {
+  if (!state) return;
+  if (state.mustChangePassword) {
+    root.innerHTML = renderPasswordGate();
+    return;
+  }
   const actor = currentUser(state);
   if (!allowed(view.page)) locationToView();
   const queued = getVisibleConversations(state).filter(c => c.status === 'queued').length;
+  const unread = notifications().filter(notice => notice.unread).length;
   const cursor = preserveSearch ? document.activeElement?.selectionStart : null;
   const page = view.page === 'dashboard' ? renderDashboard(state, view.dashboardDays)
-    : view.page === 'inbox' ? renderInbox(state,view) : renderAdmin(view.page,state,{reportDays:view.reportDays});
+    : view.page === 'inbox' ? renderInbox(inboxState(),view) : renderAdmin(view.page,state,{reportDays:view.reportDays});
   root.innerHTML = `<div class="app-shell ${view.menu ? 'menu-open' : ''}">
     ${sidebar(actor,queued)}
     <button class="nav-scrim" data-action="menu" aria-label="Fechar menu"></button>
@@ -93,13 +195,16 @@ function render(preserveSearch = false) {
           <span class="crumb-home">Central de atendimento</span>${icon('chevron',13)}<strong>${esc(activePage()?.[1] ?? 'Visão geral')}</strong>
         </div>
         <div class="top-actions">
-          <span class="demo-pill"><i></i> Ambiente de demonstração</span>
-          <button class="icon-button notification" aria-label="Ver notificações" data-action="modal" data-modal="notifications">${icon('bell',20)}${queued ? '<i></i>' : ''}</button>
+          ${isProduction() ? `<span class="live-pill" data-connection="${connection}" role="status" aria-live="polite"><i></i><span>${connectionText[connection]}</span></span>`
+            : ''}
+          <button class="icon-button theme-toggle" type="button" data-action="theme-toggle"></button>
+          <button class="icon-button notification" aria-label="${unread ? `Ver notificações, ${unread} não lidas` : 'Ver notificações'}" data-action="modal" data-modal="notifications">${icon('bell',20)}${unread ? '<i></i>' : ''}</button>
           <span class="top-divider"></span>
-          <button class="top-profile" aria-label="Abrir perfil de demonstração" data-action="modal" data-modal="profile">${avatar(actor.name,33)}${icon('chevron-down',14)}</button>
+          <button class="top-profile" aria-label="Abrir minha conta" data-action="modal" data-modal="profile">${avatar(actor.name,33,actor.avatarUrl)}${icon('chevron-down',14)}</button>
         </div>
       </header>
       <main id="main" tabindex="-1" class="main-content">${page}</main>
+      <footer class="workspace-footer"><span>Hospital de Olhos de Rio Verde</span><span>Central de Atendimento</span></footer>
     </div>
   </div>`;
   const chat = document.querySelector('#chat-history');
@@ -108,6 +213,221 @@ function render(preserveSearch = false) {
     const input = root.querySelector('[data-action="inbox-search"]');
     input?.focus();
     if (typeof cursor === 'number') input?.setSelectionRange(cursor,cursor);
+  }
+  for (const form of root.querySelectorAll('form:has([data-step])')) showWizardStep(form, 0);
+  applyTheme();
+  revealContent();
+  if (isProduction()) loadSelectedHistory();
+}
+
+function messageKey(message) {
+  return message.id ?? message.externalMessageId ?? message.metaMessageId
+    ?? JSON.stringify([message.from, message.at, message.text]);
+}
+
+function inboxState() {
+  if (!selectedHistory || selectedHistory.conversation.id !== view.selected) return state;
+  const summary = state.conversations.find(c => c.id === view.selected);
+  if (!summary) return state;
+  const messages = new Map(selectedHistory.conversation.messages.map(message => [messageKey(message), message]));
+  for (const message of summary.messages) {
+    const key = messageKey(message);
+    messages.set(key, { ...messages.get(key), ...message });
+  }
+  const conversation = { ...summary, messages: [...messages.values()] };
+  return { ...state, conversations: state.conversations.map(c => c === summary ? conversation : c) };
+}
+
+function loadSelectedHistory() {
+  const summary = view.page === 'inbox' && state.conversations.find(c => c.id === view.selected);
+  if (!summary) {
+    historyRequest = selectedHistory = undefined;
+    return;
+  }
+  if (selectedHistory && selectedHistory.conversation.id !== summary.id) selectedHistory = undefined;
+  const signature = JSON.stringify(summary.messages);
+  if (selectedHistory?.signature === signature && selectedHistory.conversation.id === summary.id) return;
+  if (historyRequest?.id === summary.id && historyRequest.signature === signature) return;
+  const request = { id: summary.id, signature };
+  historyRequest = request;
+  productionClient.getConversation(summary.id).then(({ conversation }) => {
+    if (historyRequest !== request || view.selected !== request.id || conversation?.id !== request.id) return;
+    selectedHistory = { conversation, signature };
+    historyRequest = undefined;
+    renderRealtime();
+  }).catch(error => {
+    if (historyRequest !== request) return;
+    historyRequest = undefined;
+    if (!handleAuthError(error) && !selectedHistory) notify('Não foi possível carregar o histórico desta conversa.', true);
+  });
+}
+
+function renderRealtime() {
+  if (!state || pendingMutations || root.querySelector('form[data-edited]')) return;
+  const active = document.activeElement;
+  const searchFocused = active?.dataset.action === 'inbox-search';
+  const history = root.querySelector('#chat-history');
+  const historyPosition = history && history.scrollHeight - history.scrollTop - history.clientHeight > 24
+    ? history.scrollTop : null;
+  const composer = root.querySelector('#message');
+  const conversationId = composer?.form.elements.id?.value;
+  const draft = composer?.value;
+  const wasTyping = composer && active === composer;
+  const start = wasTyping ? composer.selectionStart : null;
+  const end = wasTyping ? composer.selectionEnd : null;
+  render(searchFocused);
+  const nextHistory = root.querySelector('#chat-history');
+  if (nextHistory && historyPosition !== null) nextHistory.scrollTop = historyPosition;
+  const nextComposer = root.querySelector('#message');
+  if (nextComposer && nextComposer.form.elements.id?.value === conversationId) {
+    nextComposer.value = draft ?? '';
+    if (wasTyping) {
+      nextComposer.focus();
+      if (start !== null) nextComposer.setSelectionRange(start, end);
+    }
+  }
+}
+
+function acceptProductionState(next) {
+  if (!Array.isArray(next?.users) || !currentUser(next)) throw new Error('Não foi possível verificar a sessão.');
+  const previous = state;
+  const sameActor = previous?.currentUserId === next.currentUserId;
+  if (sameActor && Number.isInteger(previous.revision) && Number.isInteger(next.revision)) {
+    if (next.revision < previous.revision) return false;
+    if (next.revision === previous.revision && previous.mustChangePassword === next.mustChangePassword) return false;
+  }
+  state = { ...next, mode: 'production' };
+  const oldActor = previous && currentUser(previous);
+  const newActor = currentUser(state);
+  const accessChanged = oldActor && (!sameActor || oldActor.role !== newActor.role || next.mustChangePassword
+    || JSON.stringify(oldActor.departmentIds) !== JSON.stringify(newActor.departmentIds));
+  if (accessChanged) {
+    historyRequest = selectedHistory = undefined;
+    if (modal.open) modal.close();
+    locationToView();
+    render();
+  }
+  return true;
+}
+
+function stopRealtime() {
+  stream?.close();
+  stream = undefined;
+  clearTimeout(sessionProbe);
+  sessionProbe = undefined;
+}
+
+function endSession(message = '') {
+  ++sessionEpoch;
+  stopRealtime();
+  setConnection('connecting');
+  state = historyRequest = selectedHistory = undefined;
+  pendingMutations = 0;
+  if (modal.open) modal.close();
+  modal.replaceChildren();
+  document.querySelector('#toasts').replaceChildren();
+  root.innerHTML = renderLogin({ message });
+}
+
+function handleAuthError(error) {
+  if (isProduction() && error.status === 401) {
+    endSession('Sua sessão foi encerrada. Entre novamente para continuar.');
+    return true;
+  }
+  return false;
+}
+
+function scheduleSessionProbe(delay = 2000) {
+  if (sessionProbe || !state || state.mustChangePassword) return;
+  const epoch = sessionEpoch;
+  sessionProbe = setTimeout(async () => {
+    sessionProbe = undefined;
+    try {
+      const { state: next } = await productionClient.getState();
+      if (epoch !== sessionEpoch) return;
+      if (acceptProductionState(next)) renderRealtime();
+    } catch (error) {
+      if (epoch !== sessionEpoch || handleAuthError(error)) return;
+    }
+    if (connection !== 'live') {
+      if (stream?.readyState === 2) connectRealtime();
+      scheduleSessionProbe(8000);
+    }
+  }, delay);
+}
+
+function connectRealtime() {
+  if (!state || state.mustChangePassword) return;
+  stream?.close();
+  const epoch = sessionEpoch;
+  const connected = () => {
+    clearTimeout(sessionProbe);
+    sessionProbe = undefined;
+    setConnection('live');
+  };
+  const source = watchProductionState({
+    onState(next) {
+      if (stream !== source || sessionEpoch !== epoch) return;
+      try {
+        if (acceptProductionState(next)) renderRealtime();
+        connected();
+      } catch {
+        setConnection('reconnecting');
+        scheduleSessionProbe();
+      }
+    },
+    onOpen() {
+      if (stream === source && sessionEpoch === epoch) connected();
+    },
+    onError() {
+      if (stream !== source || sessionEpoch !== epoch) return;
+      setConnection('reconnecting');
+      scheduleSessionProbe();
+    },
+    onSessionEnded() {
+      if (stream === source && sessionEpoch === epoch) endSession('Sua sessão foi encerrada. Entre novamente para continuar.');
+    },
+  });
+  stream = source;
+  if (!source) {
+    setConnection('reconnecting');
+    scheduleSessionProbe();
+  }
+}
+
+function enterProductionSession(next) {
+  if (!Array.isArray(next?.users) || !currentUser(next)) throw new Error('Não foi possível verificar a sessão.');
+  ++sessionEpoch;
+  stopRealtime();
+  setConnection('connecting');
+  acceptProductionState(next);
+  locationToView();
+  render();
+  connectRealtime();
+}
+
+async function boot() {
+  const epoch = ++sessionEpoch;
+  runtime = 'checking';
+  root.innerHTML = renderStartup();
+  try {
+    const config = await discoverProduction();
+    if (epoch !== sessionEpoch) return;
+    if (!config) {
+      runtime = 'demo';
+      try { profileId = sessionStorage.getItem(sessionKey); } catch {}
+      state = loadState(savedState());
+      locationToView();
+      render();
+      return;
+    }
+    runtime = 'production';
+    const { state: next } = await productionClient.getState();
+    if (epoch === sessionEpoch) enterProductionSession(next);
+  } catch (error) {
+    if (epoch !== sessionEpoch) return;
+    if (isProduction() && error.status === 401) endSession();
+    else root.innerHTML = renderStartup(error.message);
   }
 }
 
@@ -119,25 +439,182 @@ function notify(text,error = false) {
   list.replaceChildren(item);
   setTimeout(() => item.remove(),4500);
 }
-function update(action) {
-  state = applyAction(state,action);
+async function syncProduction(request) {
+  const epoch = sessionEpoch;
+  ++pendingMutations;
   try {
-    if (action.type === 'switchUser') { profileId = state.currentUserId; sessionStorage.setItem(sessionKey,profileId); }
-    else { const {currentUserId, ...shared} = state; localStorage.setItem(key,JSON.stringify(shared)); }
+    const { state: next } = await request();
+    if (epoch !== sessionEpoch) throw new Error('Sua sessão foi encerrada.');
+    acceptProductionState(next);
+  } finally {
+    if (epoch === sessionEpoch) --pendingMutations;
+  }
+}
+
+function saveDemoState() {
+  try {
+    const { currentUserId, ...shared } = state;
+    localStorage.setItem(key, JSON.stringify(shared));
   } catch {}
 }
-function openModal(name,id) {
-  let html = renderOperationModal(name,state,id) || renderAdminModal(name,state,id);
-  if (name === 'notifications') {
-    const waiting = getVisibleConversations(state).filter(c => c.status === 'queued').slice(0,5);
-    html = `<div class="dialog-head"><div><h2 id="dialog-title">Notificações</h2><p>Acompanhe os atendimentos aguardando na fila.</p></div><button class="icon-button" data-action="close-modal" aria-label="Fechar">${icon('x')}</button></div><div class="dialog-body">${waiting.length ? waiting.map(c => `<button class="notification-row" data-action="conversation" data-id="${esc(c.id)}">${avatar(c.name,33)}<span><strong>${esc(c.name)}</strong><small>${fmtDate(c.createdAt)}</small></span>${badge('Na fila','amber')}</button>`).join('') : '<p class="small-empty">Não há atendimentos aguardando.</p>'}</div>`;
+
+async function update(action) {
+  if (isProduction()) return syncProduction(() => productionClient.applyAction(action));
+  state = applyAction(state, action);
+  if (action.type === 'switchUser') {
+    profileId = state.currentUserId;
+    try { sessionStorage.setItem(sessionKey, profileId); } catch {}
+  } else saveDemoState();
+}
+
+function notifications() {
+  const actor = currentUser(state);
+  const lastRead = state.notificationsReadAt ?? state.notificationReads?.[actor.id];
+  const notices = [];
+  for (const item of getVisibleConversations(state)) {
+    if (actor.role !== 'agent' && item.status === 'queued') {
+      notices.push({ item, at: item.queuedAt ?? item.createdAt, description: 'Novo contato na fila' });
+    }
+    if (item.status === 'active' && item.agentId === actor.id && item.assignedAt) {
+      notices.push({ item, at: item.assignedAt, description: 'Atendimento atribuído a você' });
+    }
   }
+  if (can(state, 'viewLeads')) {
+    for (const item of getVisibleLeads(state)) {
+      if (item.status === 'new') notices.push({ item, at: item.createdAt, description: 'Novo lead encaminhado', lead: true });
+    }
+  }
+  return notices.sort((left, right) => Date.parse(right.at) - Date.parse(left.at))
+    .map(notice => ({ ...notice, unread: !lastRead || Date.parse(notice.at) > Date.parse(lastRead) }));
+}
+
+function renderNotifications() {
+  const notices = notifications();
+  const rows = notices.slice(0, 14).map(({ item, at, description, lead, unread }) => `
+    <button class="notification-row${unread ? ' notice-unread' : ''}" type="button"
+      ${lead ? 'data-page="leads"' : `data-action="conversation" data-id="${esc(item.id)}"`}>
+      ${avatar(item.name, 33)}<span><strong>${esc(item.name)}</strong><small>${description} · ${fmtDate(at)}</small></span>
+      ${unread ? '<i aria-hidden="true"></i><span class="sr-only">Não lida</span>' : ''}
+    </button>`).join('');
+  return `<div class="dialog-head">
+    <div><h2 id="dialog-title">Notificações</h2><p>Novas conversas, atribuições e encaminhamentos.</p></div>
+    <button class="icon-button" type="button" data-action="close-modal" aria-label="Fechar">${icon('x')}</button>
+  </div><div class="dialog-body">${rows || '<p class="small-empty">Nenhuma notificação recente.</p>'}</div>
+  ${notices.some(notice => notice.unread) ? '<div class="dialog-foot"><button type="button" class="btn btn-secondary" data-action="mark-notifications-read">Marcar todas como lidas</button></div>' : ''}`;
+}
+
+async function markNotificationsRead() {
+  if (isProduction()) await syncProduction(productionClient.readNotifications);
+  else {
+    state.notificationReads = { ...state.notificationReads, [state.currentUserId]: new Date().toISOString() };
+    saveDemoState();
+  }
+  render();
+  if (modal.open && modal.dataset.view === 'notifications') openModal('notifications');
+}
+
+async function encodeProfilePhoto(file) {
+  if (!file || !['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 12 * 1024 * 1024) {
+    throw new Error('Escolha uma imagem JPEG, PNG ou WebP de até 12 MB.');
+  }
+  let image;
+  try { image = await createImageBitmap(file); }
+  catch { throw new Error('Não foi possível abrir esta imagem.'); }
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 256;
+    const context = canvas.getContext('2d');
+    const size = Math.min(image.width, image.height);
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, 256, 256);
+    context.drawImage(image, (image.width - size) / 2, (image.height - size) / 2, size, size, 0, 0, 256, 256);
+    for (const quality of [.9, .8, .65, .5]) {
+      const jpeg = canvas.toDataURL('image/jpeg', quality).split(',')[1];
+      const padding = jpeg.endsWith('==') ? 2 : jpeg.endsWith('=') ? 1 : 0;
+      if (jpeg.length * .75 - padding <= 120 * 1024) return jpeg;
+    }
+    throw new Error('Não foi possível compactar esta imagem.');
+  } finally {
+    image.close();
+  }
+}
+
+async function setProfilePhoto(data) {
+  if (isProduction()) await syncProduction(() => productionClient.savePhoto(data));
+  else {
+    currentUser(state).avatarUrl = data ? `data:image/jpeg;base64,${data}` : undefined;
+    saveDemoState();
+  }
+  render();
+  if (modal.open && modal.dataset.view === 'profile') openModal('profile');
+  notify(data ? 'Foto do perfil atualizada.' : 'Foto do perfil removida.');
+}
+
+function wizardSteps(form) {
+  return Array.from(form.querySelectorAll('[data-step]'));
+}
+
+function showWizardStep(form, index) {
+  const steps = wizardSteps(form);
+  if (!steps.length) return;
+  form.noValidate = true;
+  steps.forEach((step, i) => { step.hidden = i !== index; });
+  for (const node of form.querySelectorAll('[data-step-prev]')) node.hidden = index === 0;
+  for (const node of form.querySelectorAll('[data-step-next]')) node.hidden = index === steps.length - 1;
+  for (const node of form.querySelectorAll('[data-step-submit],button[type="submit"]')) node.hidden = index !== steps.length - 1;
+  for (const node of form.querySelectorAll('[data-step-current]')) node.textContent = String(index + 1);
+  for (const node of form.querySelectorAll('[data-step-total]')) node.textContent = String(steps.length);
+}
+
+function firstInvalid(container) {
+  return Array.from(container.querySelectorAll('input,select,textarea')).find(control => !control.validity.valid);
+}
+
+function validateWizard(form) {
+  const steps = wizardSteps(form);
+  if (!steps.length) return true;
+  if (steps.findIndex(step => !step.hidden) < steps.length - 1) {
+    moveWizard(form, 1);
+    return false;
+  }
+  const invalid = firstInvalid(form);
+  if (!invalid) return true;
+  const index = steps.findIndex(step => step.contains(invalid));
+  if (index >= 0) showWizardStep(form, index);
+  invalid.reportValidity();
+  return false;
+}
+
+function moveWizard(form, direction) {
+  const steps = wizardSteps(form);
+  const index = steps.findIndex(step => !step.hidden);
+  const next = index + direction;
+  if (index < 0 || next < 0 || next >= steps.length) return;
+  const invalid = direction > 0 && firstInvalid(steps[index]);
+  if (invalid) { invalid.reportValidity(); return; }
+  if (root.contains(form)) form.dataset.edited = '';
+  showWizardStep(form, next);
+  steps[next].querySelector('.wizard-step-title')?.focus();
+}
+function openModal(name,id) {
+  if (state.mustChangePassword || (isProduction() && name === 'simulate')) return;
+  let html;
+  if (name === 'profile') {
+    const actor = currentUser(state);
+    html = renderAccountProfile(actor, roleText[actor.role], isProduction() ? undefined : state.users);
+  }
+  else if (isProduction() && name === 'password-change') html = renderPasswordDialog();
+  else if (name === 'notifications') html = renderNotifications();
+  else html = renderOperationModal(name,state,id) || renderAdminModal(name,state,id);
   if (!html) return;
   modal.innerHTML = html;
+  modal.dataset.view = name;
+  const wizard = modal.querySelector('form:has([data-step])');
+  if (wizard) showWizardStep(wizard, 0);
   const heading = modal.querySelector('h2,h3');
   if (heading && !heading.id) heading.id = 'dialog-title';
   if (heading) modal.setAttribute('aria-labelledby', heading.id);
-  modal.showModal();
+  if (!modal.open) modal.showModal();
 }
 function exportLeads() {
   if (!can(state,'viewLeads')) return;
@@ -150,10 +627,117 @@ function exportLeads() {
   setTimeout(() => URL.revokeObjectURL(href),1000);
   notify('Lista de leads exportada.');
 }
-document.addEventListener('click', e => {
-  const target = e.target.closest('[data-page],[data-action]');
+
+function showFormError(form, message) {
+  if (!form.isConnected) return;
+  const feedback = form.querySelector('[data-auth-feedback]');
+  if (feedback) {
+    feedback.className = 'auth-feedback auth-feedback-error';
+    feedback.setAttribute('role', 'alert');
+    feedback.textContent = message;
+    feedback.hidden = false;
+  } else if (modal.open && modal.contains(form)) {
+    const alert = modal.querySelector('.dialog-error') ?? document.createElement('p');
+    alert.className = 'dialog-error';
+    alert.setAttribute('role', 'alert');
+    alert.textContent = message;
+    if (!alert.isConnected) modal.firstElementChild?.after(alert);
+  } else notify(message, true);
+}
+
+async function signOut() {
+  if (!isProduction() || !state || signingOut) return;
+  if (changingPassword) {
+    notify('Aguarde a atualização da senha.', true);
+    return;
+  }
+  const epoch = sessionEpoch;
+  signingOut = true;
+  try {
+    await productionClient.logout();
+    if (epoch === sessionEpoch) endSession();
+  } catch (error) {
+    if (epoch === sessionEpoch && !handleAuthError(error)) notify(error.message, true);
+  } finally {
+    signingOut = false;
+  }
+}
+
+async function submitAuthForm(form, values) {
+  const kind = form.dataset.form;
+  if (kind === 'password-change' && changingPassword) return;
+  let epoch = sessionEpoch;
+  try {
+    if (kind === 'login' && !state) {
+      const login = await productionClient.login(values.email, values.password);
+      const next = login?.state ?? (await productionClient.getState()).state;
+      if (epoch === sessionEpoch) enterProductionSession(next);
+    } else if (kind === 'password-reset' && !state) {
+      await productionClient.resetPassword(values.email);
+      if (epoch === sessionEpoch) {
+        root.innerHTML = renderLogin({
+          email: values.email,
+          message: 'Se o e-mail estiver cadastrado, você receberá instruções para redefinir a senha.',
+          tone: 'success',
+        });
+        root.querySelector('[name="email"]').focus();
+      }
+    } else if (kind === 'password-change' && state) {
+      if (values.newPassword !== values.confirmPassword) throw new Error('As duas novas senhas precisam ser iguais.');
+      if (pendingMutations) throw new Error('Aguarde o salvamento em andamento.');
+      changingPassword = true;
+      const firstAccess = state.mustChangePassword;
+      epoch = ++sessionEpoch;
+      historyRequest = undefined;
+      stopRealtime();
+      setConnection('connecting');
+      const { state: next } = await productionClient.changePassword(values.currentPassword, values.newPassword);
+      if (epoch !== sessionEpoch) return;
+      if (modal.open) modal.close();
+      enterProductionSession(next);
+      if (!firstAccess) notify('Senha atualizada.');
+    }
+  } catch (error) {
+    if (epoch !== sessionEpoch) return;
+    if (kind === 'password-change') {
+      if (error.status === 401) {
+        try {
+          await productionClient.getState();
+        } catch (sessionError) {
+          if (epoch === sessionEpoch && handleAuthError(sessionError)) return;
+        }
+        if (epoch !== sessionEpoch) return;
+      }
+      if (!stream) connectRealtime();
+    }
+    if (kind === 'login' && error.status === 401) {
+      showFormError(form, 'E-mail ou senha inválidos.');
+    } else showFormError(form, error.message);
+  } finally {
+    if (kind === 'password-change') changingPassword = false;
+  }
+}
+
+document.addEventListener('click', async e => {
+  const target = e.target.closest('[data-page],[data-action],[data-step-next],[data-step-prev]');
   if (!target || target.matches('input,select,textarea')) return;
   const {page,action,id,modal: modalName} = target.dataset;
+  if (action === 'retry-startup') { await boot(); return; }
+  if (action === 'logout') { await signOut(); return; }
+  if (action === 'theme-toggle') { cycleTheme(); return; }
+  if (action === 'password-reset-screen' || action === 'login-screen') {
+    if (!isProduction() || state || target.form?.dataset.busy) return;
+    const email = target.form?.elements.email?.value;
+    root.innerHTML = action === 'password-reset-screen' ? renderPasswordReset(email) : renderLogin({ email });
+    root.querySelector('[name="email"]').focus();
+    return;
+  }
+  if (!state || state.mustChangePassword) return;
+  if (target.matches('[data-step-next],[data-step-prev]') && target.form) {
+    moveWizard(target.form, target.matches('[data-step-next]') ? 1 : -1);
+    return;
+  }
+  const epoch = sessionEpoch;
   try {
     if (page) { if (modal.open) modal.close(); go(page); return; }
     switch (action) {
@@ -167,17 +751,49 @@ document.addEventListener('click', e => {
         break;
       case 'inbox-back': view.selected = null; history.replaceState(null,'','#inbox'); render(); break;
       case 'inbox-tab': view.tab = id; view.selected = null; history.replaceState(null,'','#inbox'); render(); break;
-      case 'claim': update({type:'claim',id}); render(); notify('Atendimento atribuído a você.'); break;
+      case 'claim':
+        target.disabled = true;
+        try {
+          await update({type:'claim',id});
+          render();
+          notify('Atendimento atribuído a você.');
+        } finally {
+          target.disabled = false;
+        }
+        break;
       case 'export-leads': exportLeads(); break;
+      case 'mark-notifications-read':
+        target.disabled = true;
+        try { await markNotificationsRead(); }
+        finally { target.disabled = false; }
+        break;
+      case 'remove-profile-photo':
+        target.disabled = true;
+        try { await setProfilePhoto(null); }
+        finally { target.disabled = false; }
+        break;
       case 'add-flow-option': {
         const template = document.querySelector('#flow-option-template');
         const list = document.querySelector('[data-flow-options]');
-        if (template && list) { list.append(template.content.cloneNode(true)); list.lastElementChild?.querySelector('input:not([type=hidden])')?.focus(); }
+        if (template && list) {
+          if (isProduction() && list.children.length >= 10) throw new Error('O menu do WhatsApp aceita até 10 opções.');
+          list.append(template.content.cloneNode(true));
+          target.form.dataset.edited = '';
+          list.lastElementChild?.querySelector('input:not([type=hidden])')?.focus();
+        }
         break;
       }
-      case 'remove-flow-option': target.closest('[data-flow-option]')?.remove(); break;
+      case 'remove-flow-option': {
+        const option = target.closest('[data-flow-option]');
+        if (option?.parentElement.children.length <= 1) throw new Error('Mantenha ao menos uma opção no menu.');
+        if (target.form) target.form.dataset.edited = '';
+        option?.remove();
+        break;
+      }
     }
-  } catch (error) { notify(error.message,true); }
+  } catch (error) {
+    if (epoch === sessionEpoch && !handleAuthError(error)) notify(error.message,true);
+  }
 });
 document.querySelector('.skip').addEventListener('click', e => {
   e.preventDefault();
@@ -185,62 +801,87 @@ document.querySelector('.skip').addEventListener('click', e => {
 });
 root.addEventListener('change', e => {
   const {action} = e.target.dataset;
+  markFormEdited(e.target);
   if (action === 'inbox-department') { view.department = e.target.value; view.selected = null; history.replaceState(null,'','#inbox'); render(); }
   if (action === 'dashboard-range') { view.dashboardDays = Number(e.target.value); render(); }
   if (action === 'report-range') { view.reportDays = Number(e.target.value); render(); }
 });
+function markFormEdited(target) {
+  if (['flow', 'settings', 'lead'].includes(target.form?.dataset.form)) target.form.dataset.edited = '';
+}
 root.addEventListener('input', e => {
+  markFormEdited(e.target);
   if (e.target.dataset.action === 'inbox-search') { view.query = e.target.value; view.selected = null; render(true); }
 });
 modal.addEventListener('click', e => { if (e.target === modal) modal.close(); });
-document.addEventListener('submit', e => {
+document.addEventListener('submit', async e => {
   const form = e.target;
   const kind = form.dataset.form;
   if (!kind) return;
   e.preventDefault();
+  if (form.dataset.busy || !validateWizard(form)) return;
   const fd = new FormData(form);
   const v = Object.fromEntries(fd);
+  const submit = e.submitter ?? form.querySelector('button[type="submit"]');
+  const authForm = ['login', 'password-reset', 'password-change'].includes(kind);
+  if (authForm ? !isProduction() : (!state || state.mustChangePassword)) return;
+  if (isProduction() && (kind === 'simulate' || kind === 'profile')) return;
+  form.dataset.busy = 'true';
+  if (submit) submit.disabled = true;
+  if (authForm) {
+    try {
+      await submitAuthForm(form, v);
+    } finally {
+      delete form.dataset.busy;
+      if (submit) submit.disabled = false;
+    }
+    return;
+  }
   const openBefore = modal.open;
   const id = v.id;
+  const epoch = sessionEpoch;
   let followId, switchProfile = false;
   const actions = {
-    simulate: () => {
+    simulate: async () => {
       const digits = value => String(value ?? '').replace(/\D/g,'');
       const existing = state.conversations.find(c => c.status !== 'closed' && digits(c.phone) === digits(v.phone));
       const before = new Set(state.conversations.map(c => c.id));
-      update({type:'receive',name:v.name,phone:v.phone,optionId:v.optionId === 'fallback' ? undefined : v.optionId,text:v.text});
+      await update({type:'receive',name:v.name,phone:v.phone,optionId:v.optionId === 'fallback' ? undefined : v.optionId,text:v.text});
       followId = existing?.id ?? state.conversations.find(c => !before.has(c.id))?.id;
       return existing ? 'Mensagem adicionada ao atendimento de teste.' : 'Atendimento de teste criado.';
     },
-    reply: () => { update({type:'reply',id,text:v.text}); },
-    close: () => { update({type:'close',id,categoryId:v.categoryId,notes:v.notes}); view.tab = 'all'; return state.leads.some(l => l.conversationId === id) ? 'Atendimento encerrado e lead encaminhado.' : 'Atendimento encerrado.'; },
-    transfer: () => { update({type:'transfer',id,departmentId:v.departmentId}); view.tab = 'all'; return 'Atendimento transferido.'; },
-    profile: () => { update({type:'switchUser',id}); switchProfile = true; return 'Perfil de demonstração atualizado.'; },
-    presence: () => { update({type:'setPresence',status:v.status}); return 'Disponibilidade atualizada.'; },
-    user: () => { update({type:'saveUser',user:{...v,capacity:v.capacity ? Number(v.capacity) : undefined,active:v.active === 'true',departmentIds:fd.getAll('departmentIds')}}); return 'Usuário salvo.'; },
-    department: () => { update({type:'saveDepartment',department:{...v,active:v.active === 'true'}}); return 'Departamento salvo.'; },
-    category: () => { update({type:'saveCategory',category:{...v,active:v.active === 'true'}}); return 'Motivo salvo.'; },
-    flow: () => { const ids=fd.getAll('optionId'), departments=fd.getAll('optionDepartmentId'); update({type:'saveFlow',flow:{welcome:v.welcome,afterHours:v.afterHours,fallbackDepartmentId:v.fallbackDepartmentId,options:fd.getAll('optionLabel').map((label,i) => ({id:ids[i],label,departmentId:departments[i]}))}}); return 'Fluxo de pré-atendimento salvo.'; },
-    settings: () => { update({type:'saveSettings',settings:{...v,capacity:Number(v.capacity),slaMinutes:Number(v.slaMinutes)}}); return 'Preferências salvas.'; },
-    lead: () => { update({type:'updateLead',id,status:v.status}); return 'Lead atualizado.'; }
+    reply: async () => { await update({type:'reply',id,text:v.text}); },
+    close: async () => { await update({type:'close',id,categoryId:v.categoryId,notes:v.notes}); view.tab = 'all'; return state.leads.some(l => l.conversationId === id) ? 'Atendimento encerrado e lead encaminhado.' : 'Atendimento encerrado.'; },
+    transfer: async () => { await update({type:'transfer',id,departmentId:v.departmentId}); view.tab = 'all'; return 'Atendimento transferido.'; },
+    profile: async () => { await update({type:'switchUser',id}); switchProfile = true; return 'Perfil de demonstração atualizado.'; },
+    presence: async () => { await update({type:'setPresence',status:v.status}); return 'Disponibilidade atualizada.'; },
+    user: async () => { await update({type:'saveUser',user:{...v,capacity:v.capacity ? Number(v.capacity) : undefined,active:v.active === 'true',departmentIds:fd.getAll('departmentIds')}}); return 'Usuário salvo.'; },
+    department: async () => { await update({type:'saveDepartment',department:{...v,active:v.active === 'true'}}); return 'Departamento salvo.'; },
+    category: async () => { await update({type:'saveCategory',category:{...v,active:v.active === 'true'}}); return 'Motivo salvo.'; },
+    flow: async () => { const ids=fd.getAll('optionId'), departments=fd.getAll('optionDepartmentId'); await update({type:'saveFlow',flow:{welcome:v.welcome,afterHours:v.afterHours,fallbackDepartmentId:v.fallbackDepartmentId,options:fd.getAll('optionLabel').map((label,i) => ({id:ids[i],label,departmentId:departments[i]}))}}); return 'Fluxo de pré-atendimento salvo.'; },
+    settings: async () => { await update({type:'saveSettings',settings:{...v,capacity:Number(v.capacity),slaMinutes:Number(v.slaMinutes)}}); return 'Preferências salvas.'; },
+    lead: async () => { await update({type:'updateLead',id,status:v.status}); return 'Lead atualizado.'; }
   };
   try {
+    if (kind === 'profile-photo') {
+      const photo = await encodeProfilePhoto(v.photo);
+      if (epoch === sessionEpoch) await setProfilePhoto(photo);
+      return;
+    }
     if (!actions[kind]) return;
-    const message = actions[kind]();
-    if (openBefore) modal.close();
+    const message = await actions[kind]();
+    if (epoch !== sessionEpoch) return;
+    if (openBefore && modal.contains(form)) modal.close();
     if (switchProfile) go(currentUser(state).role === 'agent' ? 'inbox' : 'dashboard');
     else if (followId) go('inbox',followId);
     else render();
     if (kind === 'reply') root.querySelector('#message')?.focus();
     if (message) notify(message);
-  } catch(error) {
-    if (modal.open) {
-      const alert = modal.querySelector('.dialog-error') ?? document.createElement('p');
-      alert.className = 'dialog-error';
-      alert.setAttribute('role','alert');
-      alert.textContent = error.message;
-      if (!alert.isConnected) modal.firstElementChild?.after(alert);
-    } else notify(error.message,true);
+  } catch (error) {
+    if (epoch === sessionEpoch && !handleAuthError(error)) showFormError(form, error.message);
+  } finally {
+    delete form.dataset.busy;
+    if (submit) submit.disabled = false;
   }
 });
-render();
+boot();

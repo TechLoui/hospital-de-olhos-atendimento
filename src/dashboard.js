@@ -1,5 +1,5 @@
 import { can, currentUser, getMetrics, getVisibleConversations } from './operations.js';
-import { avatar, badge, esc, fmtDate, fmtTime, icon, pageHead } from './ui.js';
+import { avatar, badge, esc, fmtDate, fmtTime, icon } from './ui.js';
 
 const number = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
 const localDay = new Intl.DateTimeFormat('pt-BR', {
@@ -20,21 +20,20 @@ function dashboardActions(state, days) {
     <select data-action="dashboard-range" aria-label="Período da visão geral">${options}</select>
     ${icon('chevron-down', 14)}
   </label>
-  ${can(state, 'simulate') ? `<button type="button" class="btn btn-primary" data-action="modal" data-modal="simulate">
+  ${state.mode !== 'production' && can(state, 'simulate') ? `<button type="button" class="btn btn-primary" data-action="modal" data-modal="simulate">
     ${icon('plus', 16)} Simular atendimento
   </button>` : ''}`;
 }
 
 function renderHero(user) {
   const firstName = user?.name.trim().split(/\s+/)[0];
-  return `<section class="hero">
+  return `<section class="hero reveal">
     <div class="hero-copy">
-      <span class="hero-kicker"><i></i> OPERAÇÃO DO HOSPITAL</span>
       <h2>Olá${firstName ? `, ${esc(firstName)}` : ''}.</h2>
-      <p>Veja como está a operação e acompanhe os atendimentos da sua equipe.</p>
+      <p>Veja o movimento das filas e acompanhe os atendimentos da sua equipe.</p>
       <button type="button" class="hero-link" data-page="inbox">Abrir central de atendimento ${icon('arrow', 16)}</button>
     </div>
-    <svg class="hero-art" viewBox="0 0 480 224" fill="none" aria-hidden="true">
+    <svg class="hero-art hero-art-fallback" viewBox="0 0 480 224" fill="none" aria-hidden="true">
       <defs>
         <pattern id="hero-dots" width="16" height="16" patternUnits="userSpaceOnUse">
           <circle cx="2" cy="2" r="1" fill="#B2C7DC" opacity=".32"/>
@@ -66,6 +65,7 @@ function renderHero(user) {
       <circle cx="277" cy="207" r="2.5" fill="#8DAFCD"/>
       <path d="M442 72v12m-6-6h12m-248 82v10m-5-5h10" stroke="#B2C7DC" stroke-linecap="round" opacity=".64"/>
     </svg>
+    <div class="hero-image" aria-hidden="true"></div>
   </section>`;
 }
 
@@ -77,12 +77,14 @@ function renderStats(metrics, days) {
     ['Na fila', metrics.queued, 'clock', 'amber', 'Aguardando disponibilidade'],
     ['Encerrados', metrics.closed, 'check-circle', 'violet', period],
   ];
-  return `<section class="stat-grid" aria-label="Indicadores de atendimento">
-    ${stats.map(([label, value, glyph, tone, detail]) => `<article class="stat-card">
-      <div class="stat-top"><span class="stat-icon stat-${tone}">${icon(glyph, 19)}</span></div>
-      <p class="stat-label">${label}</p>
-      <strong class="stat-value">${number.format(value)}</strong>
-      <small class="stat-detail">${detail}</small>
+  return `<section class="stat-grid dashboard-stats" aria-label="Indicadores de atendimento">
+    ${stats.map(([label, value, glyph, tone, detail]) => `<article class="stat-card reveal">
+      <div class="stat-copy">
+        <p class="stat-label">${label}</p>
+        <strong class="stat-value">${number.format(value)}</strong>
+        <small class="stat-detail">${detail}</small>
+      </div>
+      <span class="stat-icon stat-${tone}" aria-hidden="true">${icon(glyph, 19)}<span class="stat-art"></span></span>
     </article>`).join('')}
   </section>`;
 }
@@ -115,7 +117,7 @@ function renderChart(metrics) {
   ];
   const replySummary = avgFirstResponseMinutes === null ? 'Sem respostas no período' :
     `1ª resposta em ${number.format(avgFirstResponseMinutes)} min, em média`;
-  return `<section class="panel chart-panel">
+  return `<section class="panel chart-panel reveal">
     <div class="panel-head">
       <div><h2>Volume de atendimentos</h2><p>Entradas e encerramentos por dia</p></div>
       <div class="chart-legend" aria-hidden="true">
@@ -161,7 +163,7 @@ function renderChart(metrics) {
 function renderQueues(departments) {
   const pending = [...departments].sort((a, b) => b.queued - a.queued || b.active - a.active);
   const largestQueue = Math.max(1, ...pending.map((department) => department.queued));
-  return `<section class="panel queue-panel">
+  return `<section class="panel queue-panel reveal">
     <div class="panel-head"><div><h2>Filas por departamento</h2><p>Conversas aguardando atendimento</p></div></div>
     ${pending.length ? `<div class="queue-list">
       ${pending.map(({ name, color, queued, active }) => {
@@ -183,7 +185,7 @@ function renderRecent(state) {
   const conversations = getVisibleConversations(state)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 5);
   const today = localDay.format(new Date());
-  return `<section class="panel recent-panel">
+  return `<section class="panel recent-panel reveal">
     <div class="panel-head">
       <div><h2>Atendimentos recentes</h2><p>Últimas conversas recebidas</p></div>
       <button type="button" class="btn btn-secondary" data-page="inbox">Ver todos ${icon('arrow', 15)}</button>
@@ -213,14 +215,14 @@ function renderRecent(state) {
 export function renderDashboard(state, days = 7) {
   const period = [7, 14, 30].includes(Number(days)) ? Number(days) : 7;
   const metrics = getMetrics(state, period);
-  return pageHead(
-    'CENTRAL DE ATENDIMENTO',
-    'Visão geral',
-    'Acompanhe em tempo real a operação de atendimento do hospital.',
-    dashboardActions(state, period),
-  ) +
-    renderHero(currentUser(state)) +
-    renderStats(metrics, period) +
-    `<div class="dashboard-grid">${renderChart(metrics)}${renderQueues(metrics.departments)}</div>` +
-    renderRecent(state);
+  return `<div class="dashboard">
+    <header class="page-head dashboard-head reveal">
+      <div><h1>Visão geral</h1><p class="page-description">Acompanhe a operação de atendimento do hospital.</p></div>
+      <div class="page-actions">${dashboardActions(state, period)}</div>
+    </header>
+    ${renderHero(currentUser(state))}
+    ${renderStats(metrics, period)}
+    <div class="dashboard-grid">${renderChart(metrics)}${renderQueues(metrics.departments)}</div>
+    ${renderRecent(state)}
+  </div>`;
 }

@@ -1,0 +1,473 @@
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { extname, resolve, sep } from 'node:path';
+import { can, currentUser, getVisibleConversations, getVisibleLeads } from '../src/operations.js';
+import { HttpError, normalizeEmail, sessionMs } from './accounts.mjs';
+
+const contentTypes = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.woff2': 'font/woff2',
+};
+const idPattern = /^[a-zA-Z0-9_-]{1,128}$/;
+const sensitiveMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const badInput = () => new HttpError(400, 'Confira os dados enviados.');
+
+function sendJson(res, status, value) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(value));
+}
+
+async function body(req, maxBytes = 32 * 1024) {
+  if (Number(req.headers['content-length']) > maxBytes) {
+    req.resume();
+    throw new HttpError(413, 'O corpo da solicitação ultrapassa o limite.');
+  }
+  // Keep draining an oversized request without buffering it. Throwing from a
+  // for-await iterator would destroy the socket before returning the 413.
+  return new Promise((resolveBody, rejectBody) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', chunk => {
+      total += chunk.length;
+      if (total <= maxBytes) chunks.push(chunk);
+      else if (chunks.length) chunks.length = 0;
+    });
+    req.once('end', () => {
+      if (total > maxBytes) rejectBody(new HttpError(413, 'O corpo da solicitação ultrapassa o limite.'));
+      else resolveBody(Buffer.concat(chunks));
+    });
+    req.once('error', rejectBody);
+    req.once('aborted', () => rejectBody(new HttpError(400, 'Envio interrompido.')));
+  });
+}
+
+async function jsonBody(req, limit) {
+  if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'Envie os dados em JSON.');
+  const raw = await body(req, limit);
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw badInput();
+    return parsed;
+  } catch {
+    throw badInput();
+  }
+}
+
+function publicProfile(user, includeEmail) {
+  const { email, avatarVersion, mustChangePassword, notificationsReadAt, ...visible } = user;
+  return {
+    ...visible,
+    ...(includeEmail && { email }),
+    ...(avatarVersion && { avatarUrl: `/api/avatars/${encodeURIComponent(user.id)}?v=${encodeURIComponent(avatarVersion)}` }),
+  };
+}
+
+function userFacingState(state, whatsappConfigured) {
+  const actor = currentUser(state);
+  if (!actor?.active) throw new HttpError(401, 'Entre novamente para continuar.');
+  const managesUsers = can(state, 'manageUsers');
+  const users = state.users.filter(user => managesUsers || user.id === actor.id
+    || (actor.role === 'supervisor' && user.departmentIds.some(id => actor.departmentIds.includes(id))))
+    .map(user => publicProfile(user, managesUsers || user.id === actor.id));
+  if (actor.mustChangePassword) {
+    return {
+      mode: 'production',
+      revision: state.revision,
+      currentUserId: actor.id,
+      mustChangePassword: true,
+      users: [publicProfile(actor, true)],
+      conversations: [],
+      leads: [],
+      departments: [],
+      categories: [],
+      audit: [],
+      flow: { options: [] },
+      settings: {},
+    };
+  }
+  const departmentScope = actor.role === 'admin' ? state.departments : state.departments.filter(d => actor.departmentIds.includes(d.id));
+  const conversations = getVisibleConversations(state).map(item => {
+    const { recipient, ...visible } = item;
+    return visible;
+  });
+  return {
+    mode: 'production',
+    revision: state.revision,
+    currentUserId: actor.id,
+    mustChangePassword: false,
+    notificationsReadAt: actor.notificationsReadAt ?? null,
+    users,
+    departments: departmentScope,
+    categories: state.categories,
+    conversations,
+    leads: getVisibleLeads(state),
+    audit: can(state, 'viewAudit') ? state.audit : [],
+    flow: can(state, 'manageFlow') ? state.flow : { options: [] },
+    settings: state.settings,
+    whatsapp: { configured: whatsappConfigured, connected: Boolean(whatsappConfigured && state.whatsappLastInboundAt) },
+  };
+}
+
+function string(value, max, required = false) {
+  if (typeof value !== 'string' || value.length > max || (required && !value.trim())) throw badInput();
+  return value;
+}
+
+function id(value) {
+  if (typeof value !== 'string' || !idPattern.test(value)) throw badInput();
+  return value;
+}
+
+function optionalId(value) {
+  return value ? id(value) : undefined;
+}
+
+function boolean(value) {
+  if (typeof value !== 'boolean') throw badInput();
+  return value;
+}
+
+function profilePhoto(base64) {
+  if (base64 === null) return null;
+  const invalid = () => new HttpError(400, 'Escolha uma foto JPEG válida de até 120 KB.');
+  if (typeof base64 !== 'string' || base64.length > 163840 || base64.length % 4 !== 0 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(base64)) throw invalid();
+  const data = Buffer.from(base64, 'base64');
+  if (data.length < 12 || data.readUInt16BE(0) !== 0xffd8 || data.readUInt16BE(data.length - 2) !== 0xffd9) throw invalid();
+  let offset = 2;
+  while (offset + 10 < data.length && data[offset] === 0xff) {
+    const marker = data[offset + 1];
+    const length = data.readUInt16BE(offset + 2);
+    if (length < 2 || offset + 2 + length > data.length) break;
+    if ([0xc0, 0xc1, 0xc2].includes(marker)) {
+      const height = data.readUInt16BE(offset + 5);
+      const width = data.readUInt16BE(offset + 7);
+      if (length < 8 || width !== 256 || height !== 256) break;
+      return { data, mime: 'image/jpeg' };
+    }
+    offset += 2 + length;
+  }
+  throw invalid();
+}
+
+function integer(value) {
+  if (!Number.isSafeInteger(value)) throw badInput();
+  return value;
+}
+
+function cleanAction(input) {
+  const { type } = input;
+  switch (type) {
+    case 'claim':
+      return { type, id: id(input.id) };
+    case 'reply':
+      return { type, id: id(input.id), text: string(input.text, 2000, true) };
+    case 'close':
+      return { type, id: id(input.id), categoryId: id(input.categoryId), notes: string(input.notes ?? '', 1000) };
+    case 'transfer':
+      return { type, id: id(input.id), departmentId: id(input.departmentId) };
+    case 'setPresence':
+      return { type, status: string(input.status, 20, true) };
+    case 'updateLead':
+      return { type, id: id(input.id), status: string(input.status, 20, true) };
+    case 'saveUser': {
+      const user = input.user;
+      if (!user || !Array.isArray(user.departmentIds) || user.departmentIds.length > 50) throw badInput();
+      return { type, user: {
+        id: optionalId(user.id),
+        name: string(user.name, 100, true),
+        email: normalizeEmail(string(user.email, 254, true)),
+        role: string(user.role, 20, true),
+        status: string(user.status, 20, true),
+        active: boolean(user.active),
+        capacity: user.capacity == null ? undefined : integer(user.capacity),
+        departmentIds: user.departmentIds.map(id),
+        initialPassword: user.id ? undefined : string(user.initialPassword, 128, true),
+      } };
+    }
+    case 'saveDepartment': {
+      const item = input.department;
+      if (!item) throw badInput();
+      return { type, department: {
+        id: optionalId(item.id), name: string(item.name, 80, true), description: string(item.description ?? '', 300),
+        color: string(item.color, 7, true), active: boolean(item.active),
+      } };
+    }
+    case 'saveCategory': {
+      const item = input.category;
+      if (!item) throw badInput();
+      return { type, category: {
+        id: optionalId(item.id), name: string(item.name, 80, true),
+        leadDepartmentId: optionalId(item.leadDepartmentId) ?? null, active: boolean(item.active),
+      } };
+    }
+    case 'saveFlow': {
+      const item = input.flow;
+      if (!item || !Array.isArray(item.options) || item.options.length > 10) throw new HttpError(400, 'O menu do WhatsApp aceita até 10 opções.');
+      return { type, flow: {
+        welcome: string(item.welcome, 600, true), afterHours: string(item.afterHours ?? '', 600),
+        fallbackDepartmentId: id(item.fallbackDepartmentId),
+        options: item.options.map(option => {
+          if (!option) throw badInput();
+          return { id: optionalId(option.id), label: string(option.label, 24, true), departmentId: id(option.departmentId) };
+        }),
+      } };
+    }
+    case 'saveSettings': {
+      const item = input.settings;
+      if (!item) throw badInput();
+      return { type, settings: {
+        routing: string(item.routing, 20, true), capacity: integer(item.capacity), slaMinutes: integer(item.slaMinutes),
+      } };
+    }
+    default:
+      throw new HttpError(400, 'Ação não disponível no ambiente de atendimento.');
+  }
+}
+
+function loginThrottle() {
+  const entries = new Map();
+  const interval = 10 * 60 * 1000;
+  return (key, limit) => {
+    const now = Date.now();
+    if (entries.size >= 2000) {
+      for (const [entryKey, value] of entries) if (value.until <= now) entries.delete(entryKey);
+      if (entries.size >= 2000 && !entries.has(key)) throw new HttpError(429, 'Muitas tentativas. Aguarde e tente novamente.');
+    }
+    const previous = entries.get(key);
+    const value = previous?.until > now ? previous : { count: 0, until: now + interval };
+    value.count++;
+    entries.set(key, value);
+    if (value.count > limit) throw new HttpError(429, 'Muitas tentativas. Aguarde e tente novamente.');
+  };
+}
+
+export function createHospitalServer({ store, accounts, webhook, appOrigin, staticDirectory, ready }) {
+  const origin = new URL(appOrigin);
+  const secure = origin.protocol === 'https:';
+  const cookieName = secure ? '__Host-ho_session' : 'ho_local_session';
+  const staticRoot = resolve(staticDirectory);
+  const viewers = new Set();
+  const throttle = loginThrottle();
+  let revisionUnsubscribe;
+
+  function setCookie(res, value, maxAge) {
+    res.setHeader('Set-Cookie', `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
+  }
+
+  function getCookie(req) {
+    const cookies = String(req.headers.cookie ?? '').split(';').map(piece => piece.trim());
+    return cookies.find(piece => piece.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+  }
+
+  function project(state) {
+    return userFacingState(state, Boolean(webhook));
+  }
+
+  function closeViewer(viewer) {
+    viewers.delete(viewer);
+    if (!viewer.res.writableEnded) viewer.res.end();
+  }
+
+  async function publish(viewer, checkSession = false) {
+    if (!viewers.has(viewer)) return;
+    viewer.dirty = true;
+    viewer.checkSession ||= checkSession;
+    if (viewer.busy) return;
+    viewer.busy = true;
+    try {
+      while (viewer.dirty && viewers.has(viewer)) {
+        viewer.dirty = false;
+        if (viewer.checkSession) {
+          viewer.checkSession = false;
+          await accounts.verify(viewer.cookie);
+        }
+        const state = project(await store.read(viewer.uid));
+        if (!viewers.has(viewer) || state.revision === viewer.revision) continue;
+        viewer.revision = state.revision;
+        if (!viewer.res.write(`event: state\ndata: ${JSON.stringify({ state })}\n\n`)) {
+          await once(viewer.res, 'drain', { signal: AbortSignal.timeout(10_000) });
+        }
+      }
+    } catch (error) {
+      if (viewers.has(viewer) && [401, 403].includes(error.status)) viewer.res.write('event: session-ended\ndata: {}\n\n');
+      closeViewer(viewer);
+    } finally {
+      viewer.busy = false;
+    }
+  }
+
+  function stream(req, res, profile) {
+    if (viewers.size >= 150 || [...viewers].filter(viewer => viewer.uid === profile.id).length >= 6) {
+      throw new HttpError(429, 'Limite de conexões abertas. Feche uma aba e tente novamente.');
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store, no-transform',
+      'X-Accel-Buffering': 'no',
+    });
+    res.flushHeaders();
+    res.write('retry: 2000\n\n');
+    const viewer = { res, uid: profile.id, cookie: getCookie(req) };
+    viewers.add(viewer);
+    res.once('close', () => viewers.delete(viewer));
+    void publish(viewer);
+  }
+
+  async function staticFile(req, res, url) {
+    if (!['GET', 'HEAD'].includes(req.method)) throw new HttpError(405, 'Método não permitido.');
+    const decoded = decodeURIComponent(url.pathname);
+    if (!['/', '/favicon.svg', '/favicon-3d.png'].includes(decoded) && !/^\/(src|brand)\/[a-zA-Z0-9_./-]+$/.test(decoded)) {
+      throw new HttpError(404, 'Página não encontrada.');
+    }
+    const file = resolve(staticRoot, decoded === '/' ? 'index.html' : '.' + decoded);
+    const contentType = contentTypes[extname(file)];
+    if (!file.startsWith(staticRoot + sep) || !contentType) throw new HttpError(404, 'Página não encontrada.');
+    let bytes;
+    try {
+      bytes = await readFile(file);
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'EISDIR') throw new HttpError(404, 'Página não encontrada.');
+      throw error;
+    }
+    res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'no-cache' });
+    res.end(req.method === 'HEAD' ? undefined : bytes);
+  }
+
+  async function dispatch(req, res) {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    if (secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    const url = new URL(req.url, origin);
+    const { pathname } = url;
+    if (req.method === 'GET' && pathname === '/healthz') {
+      if (ready && !await ready()) throw new HttpError(503, 'O banco precisa ser inicializado.');
+      return sendJson(res, 200, { status: 'ok' });
+    }
+    if (pathname === '/webhooks/whatsapp') {
+      if (!webhook) throw new HttpError(404, 'Canal ainda indisponível.');
+      return webhook(req, res, url, body);
+    }
+    if (pathname !== '/api' && !pathname.startsWith('/api/')) return staticFile(req, res, url);
+    if (sensitiveMethods.has(req.method) && (req.headers.origin !== origin.origin || req.headers['sec-fetch-site'] === 'cross-site')) {
+      throw new HttpError(403, 'Origem não permitida.');
+    }
+    if (req.method === 'GET' && pathname === '/api/config') return sendJson(res, 200, { mode: 'production' });
+    if (req.method === 'POST' && pathname === '/api/logout') {
+      const cookie = getCookie(req);
+      for (const viewer of viewers) if (viewer.cookie === cookie) closeViewer(viewer);
+      setCookie(res, '', 0);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && pathname === '/api/login') {
+      const input = await jsonBody(req);
+      throttle(`login:${normalizeEmail(input.email).slice(0, 254)}`, 15);
+      const { uid, cookie } = await accounts.login(input);
+      const state = project(await store.read(uid));
+      setCookie(res, cookie, sessionMs / 1000);
+      return sendJson(res, 200, { state });
+    }
+    if (req.method === 'POST' && pathname === '/api/password-reset') {
+      const { email } = await jsonBody(req);
+      throttle(`reset:${normalizeEmail(email).slice(0, 254)}`, 3);
+      await accounts.resetPassword(email);
+      return sendJson(res, 200, { ok: true });
+    }
+    const profile = await accounts.verify(getCookie(req));
+    if (req.method === 'GET' && pathname === '/api/state') return sendJson(res, 200, { state: project(await store.read(profile.id)) });
+    if (req.method === 'GET' && pathname === '/api/events') return stream(req, res, profile);
+    if (req.method === 'POST' && pathname === '/api/password') {
+      const input = await jsonBody(req);
+      throttle(`password:${profile.id}`, 10);
+      const { uid, cookie } = await accounts.changePassword(profile, input);
+      const state = project(await store.read(uid));
+      setCookie(res, cookie, sessionMs / 1000);
+      return sendJson(res, 200, { state });
+    }
+    if (profile.mustChangePassword) throw new HttpError(403, 'Altere a senha inicial para acessar o painel.');
+    if (req.method === 'POST' && pathname === '/api/profile/photo') {
+      const { data } = await jsonBody(req, 170 * 1024);
+      await store.setProfilePhoto(profile.id, profilePhoto(data));
+      return sendJson(res, 200, { state: project(await store.read(profile.id)) });
+    }
+    if (req.method === 'POST' && pathname === '/api/notifications/read') {
+      await store.markNotificationsRead(profile.id);
+      return sendJson(res, 200, { state: project(await store.read(profile.id)) });
+    }
+    if (req.method === 'GET' && pathname.startsWith('/api/avatars/')) {
+      const owner = await store.getUser(id(decodeURIComponent(pathname.split('/').at(-1))));
+      if (!owner || (owner.id !== profile.id && profile.role !== 'admin'
+        && !(profile.role === 'supervisor' && owner.departmentIds.some(value => profile.departmentIds.includes(value))))) {
+        throw new HttpError(404, 'Foto indisponível.');
+      }
+      const photo = await store.getProfilePhoto(owner.id);
+      if (!photo) throw new HttpError(404, 'Foto indisponível.');
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, no-store' });
+      return res.end(photo.data);
+    }
+    if (req.method === 'GET' && pathname.startsWith('/api/conversations/')) {
+      const { recipient, ...conversation } = await store.readConversation(profile.id, id(decodeURIComponent(pathname.split('/').at(-1))));
+      return sendJson(res, 200, { conversation });
+    }
+    if (req.method === 'POST' && pathname === '/api/actions') {
+      const action = cleanAction(await jsonBody(req));
+      let state;
+      if (action.type === 'saveUser') {
+        if (profile.role !== 'admin') throw new HttpError(403, 'Somente a administração pode gerenciar usuários.');
+        if (!action.user.id) {
+          state = await accounts.provision(profile.id, action.user);
+        } else {
+          const existing = await store.getUser(action.user.id);
+          if (!existing) throw new HttpError(404, 'Usuário não encontrado.');
+          if (existing.email !== action.user.email) throw new HttpError(400, 'O e-mail de acesso é fixo após o cadastro.');
+          const { initialPassword, ...user } = action.user;
+          state = await store.act(profile.id, { ...action, user });
+        }
+      } else {
+        state = await store.act(profile.id, action);
+      }
+      return sendJson(res, 200, { state: project(state) });
+    }
+    throw new HttpError(404, 'Página não encontrada.');
+  }
+
+  const server = createServer((req, res) => {
+    dispatch(req, res).catch(error => {
+      if (res.headersSent || res.destroyed) return res.destroy();
+      const status = error.status || (error instanceof URIError ? 400 : 500);
+      if (status >= 500) console.error('Falha no atendimento HTTP', { status, code: error.code ?? error.name });
+      sendJson(res, status, { error: status >= 500 ? 'Serviço indisponível no momento. Tente novamente.' : error.message });
+    });
+  });
+  server.requestTimeout = 30_000;
+  server.headersTimeout = 15_000;
+  server.on('listening', () => {
+    revisionUnsubscribe = store.subscribe(
+      () => { for (const viewer of viewers) void publish(viewer); },
+      () => { for (const viewer of viewers) closeViewer(viewer); },
+    );
+  });
+  const heartbeat = setInterval(() => {
+    for (const viewer of viewers) if (!viewer.res.writableNeedDrain) viewer.res.write(': heartbeat\n\n');
+  }, 15_000);
+  const sessionCheck = setInterval(() => {
+    for (const viewer of viewers) void publish(viewer, true);
+  }, 60_000);
+  heartbeat.unref();
+  sessionCheck.unref();
+
+  server.stopStreams = () => {
+    clearInterval(heartbeat);
+    clearInterval(sessionCheck);
+    revisionUnsubscribe?.();
+    for (const viewer of viewers) closeViewer(viewer);
+  };
+  server.once('close', server.stopStreams);
+  return server;
+}

@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import test from 'node:test';
+import { createOutbox } from '../server/outbox.mjs';
+import {
+  createWhatsAppClient, parseWebhook, verifyChallenge, verifySignature, WhatsAppSendError,
+} from '../server/whatsapp.mjs';
+
+const account = { wabaId: '1234567890', phoneNumberId: '2345678901' };
+const phone = '5564990000001';
+const userId = 'BR.243301029182990';
+const at = '2026-01-01T00:00:00.000Z';
+const seconds = String(Date.parse(at) / 1000);
+
+test('Meta verifies an unchanged challenge and signs the exact UTF-8 body', () => {
+  const query = new URLSearchParams({ 'hub.mode': 'subscribe', 'hub.verify_token': 'secret', 'hub.challenge': '00021' });
+  assert.equal(verifyChallenge(query, 'secret'), '00021');
+  assert.equal(verifyChallenge(query, 'wrong'), null);
+  query.append('hub.verify_token', 'secret');
+  assert.equal(verifyChallenge(query, 'secret'), null);
+
+  const raw = Buffer.from('{"texto": "opção"}\n');
+  const signature = 'sha256=' + createHmac('sha256', 'app-secret').update(raw).digest('hex');
+  assert.equal(verifySignature(raw, signature, 'app-secret'), true);
+  assert.equal(verifySignature(Buffer.from('{"texto":"opção"}'), signature, 'app-secret'), false);
+  assert.equal(verifySignature(raw, signature + '0', 'app-secret'), false);
+  assert.equal(verifySignature(raw, signature, ''), false);
+  assert.equal(verifySignature(raw.toString(), signature, 'app-secret'), false);
+});
+
+test('normalizes unique inbound events and requires the configured WABA and number', () => {
+  const menu = {
+    id: 'wamid.intake', from_user_id: userId, type: 'interactive', timestamp: seconds,
+    interactive: { type: 'list_reply', list_reply: { id: 'exames', title: 'Exames' } },
+  };
+  const status = {
+    id: 'wamid.outbound', recipient_id: phone, recipient_user_id: userId, status: 'failed', timestamp: seconds,
+    biz_opaque_callback_data: 'job-id', errors: [{ code: 131047, message: 'private detail' }],
+  };
+  const value = {
+    messaging_product: 'whatsapp', metadata: { phone_number_id: account.phoneNumberId },
+    contacts: [{ user_id: userId, profile: { name: 'Carla' } }],
+    messages: [menu, menu, { ...menu, id: 'wamid.react', type: 'reaction' }], statuses: [status, status],
+  };
+  const entry = {
+    id: account.wabaId,
+    changes: [
+      { field: 'messages', value },
+      { field: 'smb_message_echoes', value: { ...value, messages: [{ ...menu, id: 'wamid.echo' }] } },
+      { field: 'messages', value: { ...value, metadata: { phone_number_id: '1111' }, messages: [{ ...menu, id: 'wamid.wrong-number' }] } },
+    ],
+  };
+  const raw = Buffer.from(JSON.stringify({ object: 'whatsapp_business_account', entry: [
+    entry,
+    { ...entry, id: '1111', changes: [{ field: 'messages', value: { ...value, messages: [{ ...menu, id: 'wamid.wrong-waba' }] } }] },
+  ] }));
+  assert.deepEqual(parseWebhook(raw, account), {
+    messages: [{ id: 'wamid.intake', from: userId, phone: null, userId, name: 'Carla', type: 'interactive', optionId: 'exames', at, text: 'Exames' }],
+    statuses: [{ id: 'wamid.outbound', to: userId, phone, userId, status: 'failed', at, callbackData: 'job-id', errors: [{ code: 131047 }] }],
+  });
+  assert.throws(() => parseWebhook(Buffer.from('x'), account), SyntaxError);
+  assert.throws(() => parseWebhook(raw, { ...account, phoneNumberId: '' }), TypeError);
+});
+
+function client(fetchImpl, timeoutMs) {
+  return createWhatsAppClient({ phoneNumberId: account.phoneNumberId, accessToken: 'test-credential', apiVersion: 'v26.0', fetchImpl, timeoutMs });
+}
+
+test('sends an official Graph request for text and lists with callback correlation', async () => {
+  const requests = [];
+  const api = client(async (url, options) => {
+    requests.push({ url, ...options, body: JSON.parse(options.body) });
+    return Response.json({ messages: [{ id: 'wamid.accepted' }] });
+  });
+  assert.deepEqual(await api.sendText('+' + phone, 'Olá', { replyTo: 'wamid.inbound', callbackData: 'job-text' }), {
+    id: 'wamid.accepted', status: 'accepted',
+  });
+  await api.sendMenu(userId, { body: 'Escolha um departamento', options: [{ id: 'agendamentos', label: 'Agendamentos' }] }, { callbackData: 'job-menu' });
+  assert.equal(requests[0].url, 'https://graph.facebook.com/v26.0/2345678901/messages');
+  assert.equal(requests[0].headers.Authorization, 'Bearer test-credential');
+  assert.equal(requests[0].redirect, 'error');
+  assert.deepEqual(requests[0].body, {
+    messaging_product: 'whatsapp', recipient_type: 'individual', to: phone,
+    type: 'text', text: { body: 'Olá', preview_url: false },
+    context: { message_id: 'wamid.inbound' }, biz_opaque_callback_data: 'job-text',
+  });
+  assert.equal(requests[1].body.recipient, userId);
+  assert.deepEqual(requests[1].body.interactive.action.sections[0].rows, [{ id: 'agendamentos', title: 'Agendamentos' }]);
+  assert.throws(() => api.sendMenu(phone, {
+    body: 'Escolha', options: [{ id: 'one', label: 'One' }, { id: 'one', label: 'Another' }],
+  }), /ID único/);
+  assert.equal(requests.length, 2);
+});
+
+test('keeps retryable Graph rejection separate from an ambiguous send', async () => {
+  const limited = client(async () => Response.json({ error: { code: 130429, message: 'private error' } }, { status: 429 }));
+  await assert.rejects(limited.sendText(phone, 'Mensagem'), {
+    name: 'WhatsAppSendError', outcome: 'rejected', retryable: true, code: 130429,
+  });
+  const unavailable = client(async () => Response.json({ error: { code: 1 } }, { status: 503 }));
+  await assert.rejects(unavailable.sendText(phone, 'Mensagem'), {
+    name: 'WhatsAppSendError', outcome: 'unknown', retryable: false,
+  });
+  const timeout = client(async (_url, { signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }), 5);
+  await assert.rejects(timeout.sendText(phone, 'Mensagem'), {
+    name: 'WhatsAppSendError', outcome: 'unknown', retryable: false,
+  });
+});
+
+function fakeStore(seed) {
+  const data = new Map(Object.entries({ 'hospitalOperations/main': { revision: 1 }, ...seed }));
+  const snapshot = (id) => ({ ref: { id }, data: () => structuredClone(data.get(id)) });
+  function query(filter = () => true, key, count = Infinity) {
+    return {
+      doc: (id) => ({ id, collection: () => query() }),
+      where(field, operator, value) {
+        return query((item) => filter(item) && (
+          operator === '==' ? item[field] === value : typeof item[field] === 'string' && item[field] <= value
+        ), key, count);
+      },
+      orderBy: (field) => query(filter, field, count),
+      limit: (length) => query(filter, key, length),
+      async get() {
+        const matches = [...data].filter(([, value]) => filter(value));
+        if (key) matches.sort((left, right) => left[1][key].localeCompare(right[1][key]));
+        return { docs: matches.slice(0, count).map(([id]) => snapshot(id)) };
+      },
+    };
+  }
+  let chain = Promise.resolve();
+  return {
+    data,
+    doc: (id) => ({ id, collection: () => query() }),
+    runTransaction(work) {
+      const transaction = chain.then(async () => {
+        const writes = new Map();
+        const result = await work({
+          get: async ({ id }) => snapshot(id),
+          set: ({ id }, value) => writes.set(id, value),
+          update: ({ id }, value) => writes.set(id, { ...data.get(id), ...value }),
+        });
+        for (const [id, value] of writes) data.set(id, value);
+        return result;
+      });
+      chain = transaction.catch(() => {});
+      return transaction;
+    },
+  };
+}
+
+test('outbox leases jobs once across workers and keeps the highest delivery receipt', async () => {
+  const job = { status: 'pending', nextAttemptAt: at, attempts: 0, to: phone, kind: 'text', body: 'Bem-vinda', conversationId: 'case-1' };
+  const db = fakeStore({ welcome: job });
+  let sends = 0;
+  const api = { async sendText(_to, _text, { callbackData }) {
+    sends++;
+    assert.equal(callbackData, 'welcome');
+    return { id: 'wamid.welcome', status: 'accepted' };
+  } };
+  const [first, second] = Array.from({ length: 2 }, () => createOutbox(db, api, { now: () => Date.parse(at) }));
+  await Promise.all([first.runOnce(), second.runOnce()]);
+  assert.equal(sends, 1);
+  assert.equal(db.data.get('welcome').status, 'accepted');
+  assert.equal(db.data.get('hospitalOperations/main').revision, 2);
+  const event = { id: 'wamid.welcome', to: phone, status: 'read', at, callbackData: 'welcome' };
+  assert.equal(await first.handleStatus(event), true);
+  assert.equal(await second.handleStatus({ ...event, status: 'sent' }), false);
+  assert.equal(await second.handleStatus({ ...event, status: 'failed' }), false);
+  assert.equal(db.data.get('welcome').deliveryStatus, 'read');
+  assert.equal(db.data.get('hospitalOperations/main').revision, 3);
+});
+
+test('outbox retries explicit transient rejection but not timeout or expired lease', async () => {
+  const pending = { status: 'pending', nextAttemptAt: at, attempts: 0, kind: 'text', body: 'Olá' };
+  const db = fakeStore({
+    retry: { ...pending, to: '5564990000002' },
+    timeout: { ...pending, to: phone },
+    abandoned: { status: 'sending', leaseUntil: at, attempts: 1, kind: 'text', to: phone },
+  });
+  let now = Date.parse(at);
+  const attempted = [];
+  const outbox = createOutbox(db, { async sendText(_to, _text, { callbackData }) {
+    attempted.push(callbackData);
+    if (callbackData === 'retry' && attempted.filter((id) => id === 'retry').length === 1) {
+      throw new WhatsAppSendError('Rate limited', { outcome: 'rejected', code: 130429, retryable: true });
+    }
+    if (callbackData === 'timeout') throw new WhatsAppSendError('Timeout', { outcome: 'unknown' });
+    return { id: 'wamid.retry', status: 'accepted' };
+  } }, { now: () => now });
+  await outbox.runOnce();
+  assert.equal(db.data.get('abandoned').status, 'unknown');
+  assert.equal(db.data.get('timeout').status, 'unknown');
+  assert.equal(db.data.get('retry').status, 'pending');
+  now += 6_000;
+  await outbox.runOnce();
+  assert.deepEqual(attempted.sort(), ['retry', 'retry', 'timeout']);
+  assert.equal(db.data.get('retry').status, 'accepted');
+  assert.equal(await outbox.handleStatus({ id: 'wamid.timeout', to: phone, status: 'delivered', at, callbackData: 'timeout' }), true);
+  assert.equal(db.data.get('timeout').deliveryStatus, 'delivered');
+});

@@ -1,0 +1,109 @@
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { connectFirebase, createAccounts, HttpError } from './accounts.mjs';
+import { createHospitalServer } from './http.mjs';
+import { createStore } from './store.mjs';
+import { createOutbox } from './outbox.mjs';
+import { createWhatsAppClient, parseWebhook, verifyChallenge, verifySignature } from './whatsapp.mjs';
+
+export function createWebhook(store, outbox, config) {
+  const { verifyToken, appSecret, wabaId, phoneNumberId } = config;
+  return async (req, res, url, readBody) => {
+    if (req.method === 'GET') {
+      const challenge = verifyChallenge(url.searchParams, verifyToken);
+      if (challenge === null) throw new HttpError(403, 'Verificação recusada.');
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(challenge);
+    }
+    if (req.method !== 'POST') throw new HttpError(405, 'Método não permitido.');
+    const raw = await readBody(req, 1024 * 1024);
+    if (!verifySignature(raw, req.headers['x-hub-signature-256'], appSecret)) {
+      throw new HttpError(403, 'Assinatura inválida.');
+    }
+    let events;
+    try {
+      events = parseWebhook(raw, { wabaId, phoneNumberId });
+    } catch {
+      throw new HttpError(400, 'Evento do WhatsApp inválido.');
+    }
+    for (const message of events.messages) {
+      await store.act('system', {
+        type: 'receive',
+        recipient: message.from,
+        phone: message.phone,
+        name: message.name,
+        text: message.text,
+        optionId: message.optionId,
+        externalAt: message.at,
+        externalMessageId: message.id,
+      });
+    }
+    for (const event of events.statuses) await outbox.handleStatus(event);
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end('OK');
+  };
+}
+
+export function readWhatsAppConfig(env) {
+  const config = {
+    appSecret: env.META_APP_SECRET,
+    verifyToken: env.META_WEBHOOK_VERIFY_TOKEN,
+    wabaId: env.META_WABA_ID,
+    phoneNumberId: env.META_PHONE_NUMBER_ID,
+    accessToken: env.META_ACCESS_TOKEN,
+    apiVersion: env.META_GRAPH_API_VERSION,
+  };
+  const values = Object.values(config);
+  if (values.every(value => !value)) return undefined;
+  if (values.some(value => !value)) throw new Error('Complete todas as variáveis META_* ou deixe o canal desabilitado.');
+  if (!/^\d+$/.test(config.wabaId) || !/^\d+$/.test(config.phoneNumberId) || config.verifyToken.length < 16) {
+    throw new Error('Confira os identificadores do WhatsApp e o token de verificação do webhook.');
+  }
+  return config;
+}
+
+export function start(env = process.env) {
+  const port = Number(env.PORT || 4174);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT inválida.');
+  const appOrigin = env.APP_ORIGIN || (env.FIREBASE_AUTH_EMULATOR_HOST ? `http://127.0.0.1:${port}` : '');
+  const origin = new URL(appOrigin);
+  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname);
+  if ((!local || env.RAILWAY_ENVIRONMENT) && origin.protocol !== 'https:') throw new Error('Defina APP_ORIGIN com a URL HTTPS do serviço.');
+  if (origin.origin !== appOrigin || origin.username || origin.password) throw new Error('APP_ORIGIN deve conter somente esquema, host e porta.');
+
+  const whatsapp = readWhatsAppConfig(env);
+  const { auth, db } = connectFirebase(env);
+  const store = createStore(db);
+  const accounts = createAccounts(auth, store, env);
+  const outbox = whatsapp ? createOutbox(db, createWhatsAppClient(whatsapp)) : null;
+  const webhook = whatsapp ? createWebhook(store, outbox, whatsapp) : undefined;
+  const server = createHospitalServer({
+    store,
+    accounts,
+    webhook,
+    appOrigin,
+    staticDirectory: fileURLToPath(new URL('../dist/', import.meta.url)),
+    ready: async () => (await db.doc('hospitalOperations/main').get()).exists,
+  });
+  const host = local && !env.RAILWAY_ENVIRONMENT ? '127.0.0.1' : '0.0.0.0';
+  server.listen(port, host, () => {
+    console.log(`Central de atendimento em ${appOrigin}`);
+    outbox?.start();
+  });
+  const stop = () => {
+    outbox?.stop();
+    server.stopStreams();
+    server.close();
+  };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  return server;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    start();
+  } catch (error) {
+    console.error(error instanceof TypeError ? 'Confira a configuração APP_ORIGIN e as variáveis do servidor.' : error.message);
+    process.exitCode = 1;
+  }
+}

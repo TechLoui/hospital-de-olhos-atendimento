@@ -122,7 +122,7 @@ function dispatchQueue(state, at) {
   for (const conversation of waiting) {
     if (!activeDepartment(state, conversation.departmentId)) continue;
     const candidates = state.users
-      .filter((user) => user.active && user.role !== 'admin' && user.status === 'available'
+      .filter((user) => user.active && !user.mustChangePassword && user.role !== 'admin' && user.status === 'available'
         && inDepartment(user, conversation.departmentId))
       .map((user) => ({
         user,
@@ -153,26 +153,34 @@ function findConversation(state, id, expectedStatus) {
   return conversation;
 }
 
-function receive(state, action, at) {
-  requirePermission(state, 'simulate');
+function receive(state, action, at, whatsapp) {
+  if (!whatsapp) requirePermission(state, 'simulate');
   const name = clean(action.name);
   const phone = clean(action.phone);
   const digits = phone.replace(/\D/g, '');
   const option = state.flow.options.find((item) => item.id === action.optionId);
   const department = activeDepartment(state, option?.departmentId || action.departmentId || state.flow.fallbackDepartmentId);
   if (!name) fail('Informe o nome do contato.');
-  if (phone && (digits.length < 10 || digits.length > 15)) fail('Informe um número de telefone válido.');
+  if (!whatsapp && phone && (digits.length < 10 || digits.length > 15)) fail('Informe um número de telefone válido.');
   if (!department) fail('Selecione um departamento ativo.');
-  const message = { text: clean(action.text) || 'Olá, gostaria de atendimento.', from: 'patient', at };
-  const existing = digits && state.conversations.find((item) => item.status !== 'closed'
-    && item.phone?.replace(/\D/g, '') === digits);
+  const message = { text: clean(action.text) || 'Olá, gostaria de atendimento.', from: 'patient', at: whatsapp?.at ?? at };
+  const existing = whatsapp
+    ? state.conversations.find((item) => item.id === whatsapp.existingConversationId && item.status !== 'closed')
+    : digits && state.conversations.find((item) => item.status !== 'closed' && item.phone?.replace(/\D/g, '') === digits);
   if (existing) {
     existing.messages.push(message);
+    if (whatsapp) {
+      existing.recipient = whatsapp.recipient;
+      if (phone) existing.phone = phone;
+      if (!existing.lastInboundAt || message.at > existing.lastInboundAt) existing.lastInboundAt = message.at;
+    }
   } else {
     state.conversations.unshift({
       id: uid(), name, phone, departmentId: department.id, agentId: null, status: 'queued',
-      createdAt: at, queuedAt: at, assignedAt: null, firstResponseAt: null, closedAt: null,
-      categoryId: null, notes: '', messages: [message],
+      createdAt: whatsapp?.firstMessage?.at ?? message.at, queuedAt: at, assignedAt: null,
+      firstResponseAt: null, closedAt: null, categoryId: null, notes: '',
+      messages: whatsapp?.firstMessage ? [whatsapp.firstMessage, message] : [message],
+      ...(whatsapp ? { channel: 'whatsapp', recipient: whatsapp.recipient, lastInboundAt: message.at } : {}),
     });
     record(state, `${name}: entrou na fila de ${department.name}.`, at, 'system');
   }
@@ -233,10 +241,11 @@ function transfer(state, action, at) {
   dispatchQueue(state, at);
 }
 
-function saveUser(state, draft, at) {
+function saveUser(state, draft, at, allowCreateWithId) {
   requirePermission(state, 'manageUsers');
   const previous = state.users.find((user) => user.id === draft.id);
-  if (draft.id && !previous) fail('Usuário não encontrado.');
+  if (draft.id && !previous && !allowCreateWithId) fail('Usuário não encontrado.');
+  if (previous && allowCreateWithId) fail('Já existe um usuário com este identificador.');
   const name = clean(draft.name ?? previous?.name);
   const email = clean(draft.email ?? previous?.email).toLowerCase();
   const role = draft.role ?? previous?.role ?? 'agent';
@@ -253,7 +262,17 @@ function saveUser(state, draft, at) {
   if (departmentIds.some((id) => !activeDepartment(state, id) && !previous?.departmentIds.includes(id))) {
     fail('Selecione apenas departamentos ativos.');
   }
-  const user = { id: previous?.id ?? uid(), name, email, role, status, active, departmentIds, capacity };
+  const preferences = Object.fromEntries(
+    ['mustChangePassword', 'avatarVersion', 'notificationsReadAt']
+      .filter((key) => Object.hasOwn(previous ?? {}, key))
+      .map((key) => [key, previous[key]]),
+  );
+  const user = {
+    id: previous?.id ?? (allowCreateWithId ? draft.id : uid()),
+    name, email, role, status, active, departmentIds, capacity,
+    ...preferences,
+    ...(allowCreateWithId ? { mustChangePassword: true } : {}),
+  };
   if (previous) state.users[state.users.indexOf(previous)] = user;
   else state.users.push(user);
   record(state, `${name}: usuário ${previous ? 'atualizado' : 'criado'}.`, at);
@@ -361,16 +380,15 @@ function updateLead(state, action, at) {
   record(state, `${lead.name}: lead atualizado para “${labels[action.status]}”.`, at);
 }
 
-export function applyAction(state, action) {
+export function applyAction(state, action, { at = new Date().toISOString(), whatsapp, allowCreateWithId = false } = {}) {
   const next = structuredClone(state);
-  const at = new Date().toISOString();
   switch (action.type) {
-    case 'receive': receive(next, action, at); break;
+    case 'receive': receive(next, action, at, whatsapp); break;
     case 'claim': claim(next, action, at); break;
     case 'reply': reply(next, action, at); break;
     case 'close': closeConversation(next, action, at); break;
     case 'transfer': transfer(next, action, at); break;
-    case 'saveUser': saveUser(next, action.user, at); break;
+    case 'saveUser': saveUser(next, action.user, at, allowCreateWithId); break;
     case 'saveDepartment': saveDepartment(next, action.department, at); break;
     case 'saveCategory': saveCategory(next, action.category, at); break;
     case 'saveFlow': saveFlow(next, action.flow, at); break;

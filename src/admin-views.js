@@ -1,5 +1,5 @@
 import { can, getMetrics, getVisibleLeads } from './operations.js';
-import { avatar, badge, esc, fmtDate, icon, pageHead, selectOptions } from './ui.js';
+import { avatar, badge, esc, fmtDate, icon, pageHead, selectOptions, wizardForm } from './ui.js';
 
 const roles = {
   admin: ['Administrador', 'purple', 'shield', 'Gerencia acessos, fluxos, canais e configurações da operação.'],
@@ -48,8 +48,8 @@ function table(headers, rows, emptyText) {
   </table></div>`;
 }
 
-function person(name, detail) {
-  return `<div class="admin-person">${avatar(name)}<div><strong>${esc(name)}</strong><small>${esc(detail)}</small></div></div>`;
+function person(name, detail, photo) {
+  return `<div class="admin-person">${avatar(name, 36, photo)}<div><strong>${esc(name)}</strong><small>${esc(detail)}</small></div></div>`;
 }
 
 function departmentName(state, id, fallback = '—') {
@@ -72,10 +72,6 @@ function field(label, control, hint = '') {
   return `<label class="field"><span>${label}</span>${control}${hint ? `<small>${hint}</small>` : ''}</label>`;
 }
 
-function saveButton(label = 'Salvar alterações') {
-  return `<button type="submit" class="btn btn-primary">${label}</button>`;
-}
-
 function stats(values) {
   return `<div class="stat-grid admin-stat-grid">${values.map(([label, value, description, glyph, tone = 'blue']) => `
     <section class="panel admin-stat">
@@ -88,7 +84,7 @@ function team(state) {
   const rows = state.users.map((user) => {
     const departments = user.departmentIds.map((id) => departmentName(state, id)).join(', ');
     return `<tr>
-      <td>${person(user.name, user.email)}</td>
+      <td>${person(user.name, user.email, user.avatarUrl)}</td>
       <td>${badge(...roles[user.role].slice(0, 2))}</td>
       <td>${esc(departments || (user.role === 'admin' ? 'Todos os departamentos' : '—'))}</td>
       <td>${user.active ? badge(...presence[user.status]) : badge('Acesso suspenso', 'red')}</td>
@@ -165,33 +161,33 @@ function departments(state) {
 
 function flow(state) {
   const flow = state.flow;
+  const labelLimit = state.mode === 'production' ? 24 : 50;
   const optionRows = flow.options.map((option) => `<div class="admin-flow-option" data-flow-option>
     <span class="admin-step" aria-hidden="true"></span>
     <input type="hidden" name="optionId" value="${esc(option.id)}">
-    ${field('Texto da opção', `<input name="optionLabel" value="${esc(option.label)}" maxlength="50" required>`)}
+    ${field('Texto da opção', `<input name="optionLabel" value="${esc(option.label)}" maxlength="${labelLimit}" required>`)}
     ${field('Encaminhar para', `<select name="optionDepartmentId" required>${departmentOptions(state, option.departmentId, 'Escolher departamento')}</select>`)}
     <button type="button" class="btn btn-secondary admin-icon-btn" data-action="remove-flow-option" aria-label="Remover opção ${esc(option.label)}">${icon('x', 16)}</button>
   </div>`).join('');
-  const fields = `<form class="admin-form" data-form="flow">
-    <div class="admin-form-section">
+  const fields = wizardForm('flow', [
+    ['Mensagens de entrada', `<div class="admin-form-section">
       ${field('Mensagem de boas-vindas', `<textarea name="welcome" required rows="3" maxlength="600">${esc(flow.welcome)}</textarea>`, 'Aparece quando uma nova conversa começa.')}
       ${field('Mensagem fora do horário', `<textarea name="afterHours" rows="3" maxlength="600">${esc(flow.afterHours)}</textarea>`)}
-    </div>
-    <div class="admin-form-section">
+    </div>`],
+    ['Opções e encaminhamento', `<div class="admin-form-section">
       <div class="admin-inline-head"><div><h3>Menu de atendimento</h3><p>Defina o departamento de destino de cada opção.</p></div>
         ${button('Adicionar opção', 'plus', 'data-action="add-flow-option"')}</div>
       <div class="admin-flow-options" data-flow-options>${optionRows}</div>
       <template id="flow-option-template"><div class="admin-flow-option" data-flow-option>
         <span class="admin-step" aria-hidden="true"></span>
         <input type="hidden" name="optionId" value="">
-        ${field('Texto da opção', '<input name="optionLabel" maxlength="50" required>')}
+        ${field('Texto da opção', `<input name="optionLabel" maxlength="${labelLimit}" required>`)}
         ${field('Encaminhar para', `<select name="optionDepartmentId" required>${departmentOptions(state, '', 'Escolher departamento')}</select>`)}
         <button type="button" class="btn btn-secondary admin-icon-btn" data-action="remove-flow-option" aria-label="Remover opção">${icon('x', 16)}</button>
       </div></template>
       ${field('Departamento padrão', `<select name="fallbackDepartmentId" required>${departmentOptions(state, flow.fallbackDepartmentId, 'Escolher departamento')}</select>`, 'Recebe os contatos que precisam de ajuda para escolher uma opção.')}
-    </div>
-    <div class="admin-form-footer">${saveButton('Salvar fluxo')}</div>
-  </form>`;
+    </div>`],
+  ], 'Salvar fluxo', { inline: true });
   return pageHead('AUTOMAÇÃO', 'Pré-atendimento', 'Monte o menu inicial do WhatsApp e direcione cada contato para a equipe certa.',
     modalButton('Prévia do fluxo salvo', 'eye', 'flow-preview')) +
     `<div class="settings-grid admin-settings">${panel('Fluxo de entrada', 'Personalize as mensagens e a distribuição por departamento.', fields)}
@@ -283,19 +279,21 @@ function reports(state, reportDays = 7) {
       table(['Departamento', 'Recebidos', 'Em atendimento', 'Na fila', 'Encerrados'], rows, 'Nenhum departamento disponível neste período.'));
 }
 
-function whatsapp() {
+function whatsapp(state) {
+  const { configured, connected } = state.whatsapp ?? {};
+  const status = connected ? 'Recebimento validado' : configured ? 'Aguardando primeiro evento' : 'Aguardando configuração';
   return pageHead('CANAIS DE ATENDIMENTO', 'WhatsApp Business', 'Centralize as conversas do hospital em um número oficial do WhatsApp.',
     modalButton('Opções de conexão', 'link', 'whatsapp-setup', '', true)) +
     `<div class="settings-grid admin-settings">
       ${panel('Canal principal', 'WhatsApp Business Platform · Meta', `<div class="admin-form">
         <div class="admin-connection"><span class="admin-tile admin-tile-green">${icon('whatsapp', 22)}</span>
-          <div><h3>WhatsApp do hospital</h3><p>Número aguardando configuração</p></div>
-          ${badge('Pendente', 'amber')}
+          <div><h3>WhatsApp do hospital</h3><p>${status}</p></div>
+          ${badge(connected ? 'Ativo' : 'Pendente', connected ? 'green' : 'amber')}
         </div>
         <dl class="admin-info-list">
-          <div><dt>Conta WhatsApp Business</dt><dd>Aguardando configuração</dd></div>
-          <div><dt>Número de atendimento</dt><dd>Aguardando cadastro</dd></div>
-          <div><dt>Eventos de mensagens</dt><dd>Aguardando ativação</dd></div>
+          <div><dt>Conta WhatsApp Business</dt><dd>${configured ? 'Configurada' : 'Aguardando configuração'}</dd></div>
+          <div><dt>Número de atendimento</dt><dd>${configured ? 'Definido no servidor' : 'Aguardando cadastro'}</dd></div>
+          <div><dt>Eventos de mensagens</dt><dd>${status}</dd></div>
         </dl>
       </div>`)}
       ${panel('Antes de conectar', '', `<ol class="admin-steps">
@@ -308,16 +306,17 @@ function whatsapp() {
 
 function settings(state) {
   const options = [['least_load', 'Distribuir por menor carga'], ['fifo', 'Uma conversa por atendente']];
+  const fields = wizardForm('settings', [
+    ['Distribuição', `<div class="form-grid">
+      ${field('Modo de distribuição', `<select name="routing">${selectOptions(options, state.settings.routing)}</select>`)}
+      ${field('Limite de conversas por atendente', `<input type="number" name="capacity" min="1" max="20" required value="${state.settings.capacity}">`, 'A capacidade individual fica limitada a este valor.')}
+    </div>`],
+    ['Tempo de resposta', field('Meta de primeira resposta (min)', `<input type="number" name="slaMinutes" min="1" max="120" required value="${state.settings.slaMinutes}">`)],
+  ], 'Salvar preferências', { inline: true });
   return pageHead('PREFERÊNCIAS DO HOSPITAL', 'Configurações', 'Defina o limite de conversas por atendente e a meta de tempo de primeira resposta.',
     `<button class="btn btn-secondary" type="button" data-page="audit">${icon('audit', 16)} Ver auditoria</button>`) +
     `<div class="settings-grid admin-settings">
-      ${panel('Regras de atendimento', 'Aplicadas ao distribuir novas conversas da fila.', `<form class="admin-form" data-form="settings">
-        <div class="form-grid">
-          ${field('Modo de distribuição', `<select name="routing">${selectOptions(options, state.settings.routing)}</select>`)}
-          ${field('Limite de conversas por atendente', `<input type="number" name="capacity" min="1" max="20" required value="${state.settings.capacity}">`, 'A capacidade individual fica limitada a este valor.')}
-          ${field('Meta de primeira resposta (min)', `<input type="number" name="slaMinutes" min="1" max="120" required value="${state.settings.slaMinutes}">`)}
-        </div><div class="admin-form-footer">${saveButton()}</div>
-      </form>`)}
+      ${panel('Regras de atendimento', 'Aplicadas ao distribuir novas conversas da fila.', fields)}
       ${panel('Critérios de distribuição', '', `<ol class="admin-steps">
         <li><strong>Departamento e presença</strong><span>Só recebe conversa quem está disponível no departamento.</span></li>
         <li><strong>Atendente livre ou com menor carga</strong><span>Se a regra permitir atendimentos simultâneos, o sistema considera a menor carga e a capacidade restante.</span></li>
@@ -331,12 +330,12 @@ function audit(state) {
     const user = state.users.find((candidate) => candidate.id === entry.actorId);
     return `<tr>
       <td>${fmtDate(entry.at)}</td>
-      <td>${user ? person(user.name, roles[user.role][0]) : 'Sistema'}</td>
+      <td>${user ? person(user.name, roles[user.role][0], user.avatarUrl) : 'Sistema'}</td>
       <td>${esc(entry.description)}</td>
     </tr>`;
   });
   return pageHead('PREFERÊNCIAS DO HOSPITAL', 'Auditoria', 'Consulte o histórico de alterações administrativas e ações da equipe.') +
-    panel('Histórico da operação', 'Ações registradas neste ambiente de demonstração.',
+    panel('Histórico da central', 'Alterações de acesso, distribuição e encerramentos registrados pela equipe.',
       table(['Data e hora', 'Responsável', 'Ação'], rows, 'Nenhuma ação registrada.'));
 }
 
@@ -367,17 +366,6 @@ function modal(title, description, content) {
   </div>${content}`;
 }
 
-function dialogForm(name, id, fields, submitLabel) {
-  return `<form class="dialog-body admin-form" data-form="${name}">
-    <input name="id" type="hidden" value="${esc(id || '')}">
-    ${fields}
-    <div class="dialog-foot admin-form-footer">
-      <button type="button" class="btn btn-secondary" data-action="close-modal">Cancelar</button>
-      ${saveButton(submitLabel)}
-    </div>
-  </form>`;
-}
-
 function userModal(state, id) {
   const user = state.users.find((candidate) => candidate.id === id);
   const edit = Boolean(user);
@@ -385,38 +373,51 @@ function userModal(state, id) {
     <input name="departmentIds" type="checkbox" value="${esc(department.id)}"${user?.departmentIds.includes(department.id) ? ' checked' : (department.active ? '' : ' disabled')}>
     <span>${esc(department.name)}${department.active ? '' : ' (inativo)'}</span>
   </label>`).join('');
-  const fields = `<div class="form-grid">
-    ${field('Nome completo', `<input name="name" autocomplete="name" required maxlength="100" value="${esc(user?.name ?? '')}">`)}
-    ${field('E-mail de acesso', `<input name="email" type="email" autocomplete="email" required value="${esc(user?.email ?? '')}">`)}
-    ${field('Perfil', `<select name="role" required>${selectOptions(roleOptions, user?.role ?? 'agent')}</select>`)}
-    ${field('Presença', `<select name="status" required>${selectOptions(presenceOptions, user?.status ?? 'offline')}</select>`)}
-    ${field('Capacidade simultânea', `<input name="capacity" type="number" min="1" max="20" placeholder="${state.settings.capacity}" value="${user?.capacity ?? ''}">`, 'Novos usuários recebem o limite do hospital como valor inicial.')}
-    ${field('Acesso à plataforma', `<select name="active">${selectOptions(yesNo, String(user?.active ?? true))}</select>`)}
-  </div>
-  <fieldset class="admin-checklist"><legend>Departamentos</legend>${checkboxes || '<p>Nenhum departamento disponível.</p>'}</fieldset>`;
+  const production = state.mode === 'production';
+  const lockedEmail = production && edit;
+  const fields = [
+    ['Identificação', `<div class="form-grid">
+      ${field('Nome completo', `<input name="name" autocomplete="name" required maxlength="100" value="${esc(user?.name ?? '')}">`)}
+      ${field('E-mail de acesso', `<input name="email" type="email" autocomplete="email" required maxlength="254" value="${esc(user?.email ?? '')}"${lockedEmail ? ' readonly' : ''}>`, lockedEmail ? 'O e-mail identifica o login.' : '')}
+      ${production && !edit ? field('Senha inicial', '<input name="initialPassword" type="password" autocomplete="new-password" minlength="12" maxlength="128" required>', 'A pessoa deverá trocar a senha no primeiro acesso.') : ''}
+    </div>`],
+    ['Perfil e departamentos', `<div class="form-grid">
+      ${field('Perfil', `<select name="role" required>${selectOptions(roleOptions, user?.role ?? 'agent')}</select>`)}
+      ${field('Acesso à plataforma', `<select name="active">${selectOptions(yesNo, String(user?.active ?? true))}</select>`)}
+    </div>
+    <fieldset class="admin-checklist"><legend>Departamentos</legend>${checkboxes || '<p>Nenhum departamento disponível.</p>'}</fieldset>`],
+    ['Disponibilidade e capacidade', `<div class="form-grid">
+      ${field('Presença', `<select name="status" required>${selectOptions(presenceOptions, user?.status ?? 'offline')}</select>`)}
+      ${field('Capacidade simultânea', `<input name="capacity" type="number" min="1" max="20" placeholder="${state.settings.capacity}" value="${user?.capacity ?? ''}">`, 'Novos usuários recebem o limite do hospital como valor inicial.')}
+    </div>`],
+  ];
   return modal(edit ? 'Editar usuário' : 'Novo usuário', 'Configure o perfil, a presença e a área de atuação.',
-    dialogForm('user', user?.id, fields, edit ? 'Salvar alterações' : 'Criar usuário'));
+    wizardForm('user', fields, edit ? 'Salvar alterações' : 'Criar usuário', { id: user?.id }));
 }
 
 function departmentModal(state, id) {
   const department = state.departments.find((candidate) => candidate.id === id);
-  const fields = `${field('Nome do departamento', `<input name="name" required maxlength="80" value="${esc(department?.name ?? '')}">`)}
-    ${field('Descrição', `<textarea name="description" rows="3" maxlength="300">${esc(department?.description ?? '')}</textarea>`)}
-    <div class="form-grid">
+  const fields = [
+    ['Identificação', `${field('Nome do departamento', `<input name="name" required maxlength="80" value="${esc(department?.name ?? '')}">`)}
+      ${field('Descrição', `<textarea name="description" rows="3" maxlength="300">${esc(department?.description ?? '')}</textarea>`)}`],
+    ['Cor e status', `<div class="form-grid">
       ${field('Cor de identificação', `<input name="color" type="color" value="${colorValue(department?.color)}">`)}
       ${field('Status', `<select name="active">${selectOptions(yesNo, String(department?.active ?? true))}</select>`)}
-    </div>`;
+    </div>`],
+  ];
   return modal(department ? 'Editar departamento' : 'Novo departamento', 'Configure a identificação da fila de atendimento.',
-    dialogForm('department', department?.id, fields, department ? 'Salvar alterações' : 'Criar departamento'));
+    wizardForm('department', fields, department ? 'Salvar alterações' : 'Criar departamento', { id: department?.id }));
 }
 
 function categoryModal(state, id) {
   const category = state.categories.find((candidate) => candidate.id === id);
-  const fields = `${field('Nome do motivo', `<input name="name" required maxlength="80" value="${esc(category?.name ?? '')}">`)}
-    ${field('Departamento para acompanhamento', `<select name="leadDepartmentId">${departmentOptions(state, category?.leadDepartmentId, 'Apenas classificar o atendimento')}</select>`, 'Com um destino selecionado, o encerramento gera um lead para a equipe.')}
-    ${field('Status', `<select name="active">${selectOptions(yesNo, String(category?.active ?? true))}</select>`)}`;
+  const fields = [
+    ['Identificação', field('Nome do motivo', `<input name="name" required maxlength="80" value="${esc(category?.name ?? '')}">`)],
+    ['Destino e status', `${field('Departamento para acompanhamento', `<select name="leadDepartmentId">${departmentOptions(state, category?.leadDepartmentId, 'Apenas classificar o atendimento')}</select>`, 'Com um destino selecionado, o encerramento gera um lead para a equipe.')}
+      ${field('Status', `<select name="active">${selectOptions(yesNo, String(category?.active ?? true))}</select>`)}`],
+  ];
   return modal(category ? 'Editar motivo' : 'Novo motivo', 'Classifique conversas e encaminhe contatos conforme o contexto.',
-    dialogForm('category', category?.id, fields, category ? 'Salvar alterações' : 'Criar motivo'));
+    wizardForm('category', fields, category ? 'Salvar alterações' : 'Criar motivo', { id: category?.id }));
 }
 
 function flowPreview(state) {

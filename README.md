@@ -1,31 +1,61 @@
 # Central de Atendimento · Hospital de Olhos de Rio Verde
 
-Protótipo interativo do painel administrativo e da caixa de entrada. A demonstração usa contatos e números fictícios. Os dados são guardados no navegador e o perfil selecionado fica na aba. A demonstração não tem autenticação real, banco de dados compartilhado nem envio de mensagens.
+Painel para administração, supervisão e atendimento. A versão com servidor usa Firebase Authentication, Firestore e atualização em tempo real. A prévia estática usa dados fictícios no navegador.
 
-## Rodar e testar
+## Teste local com Firebase
 
-Requer Node.js 22 ou mais recente. Não é necessário instalar dependências.
+Use Node.js 22 ou 24 e Java 21 para o emulador do Firestore. Instale as dependências e copie `.env.example` para `.env`. O exemplo aponta para os dois emuladores locais.
 
 ```sh
-node scripts/serve.mjs
-node --test
-node scripts/build.mjs
+npm ci
+npx firebase-tools emulators:start --only auth,firestore --project demo-hospital-de-olhos
 ```
 
-A prévia local fica em `http://127.0.0.1:4173/`. A compilação estática fica em `dist/`. A marca está em `public/brand/` e o favicon em `public/favicon.svg`.
+Em outro terminal, defina `BOOTSTRAP_ADMIN_NAME`, `BOOTSTRAP_ADMIN_EMAIL` e `BOOTSTRAP_ADMIN_PASSWORD` no ambiente ou no seu `.env` ignorado pelo Git. Use uma senha com ao menos 12 caracteres. Inicialize o primeiro administrador, retire as variáveis de bootstrap depois e suba a central.
 
-## Experimentar o fluxo
+```sh
+npm run bootstrap
+npm run build
+npm start
+```
 
-1. Em **Visão geral**, selecione **Simular atendimento** e escolha uma opção de pré-atendimento.
-2. Confira o departamento e responda na **Caixa de entrada**. Use um telefone de teste diferente a cada simulação que deva criar uma nova conversa.
-3. Encerre com **Interesse em consulta** e confira o novo registro em **Leads**.
-4. Use o menu do perfil para experimentar a visão de supervisão ou de atendimento e mudar a disponibilidade. O pré-atendimento, os motivos de encerramento e as regras da fila ficam no menu administrativo.
+Abra [a central local](http://127.0.0.1:4174/). Em **Equipe e usuários**, crie dois atendentes com o mesmo departamento. Abra sessões em perfis de navegador separados e conclua a troca da senha inicial para que ambos possam receber conversas. O agente altera a própria disponibilidade e foto no menu de conta. A administração edita os nomes no cadastro da equipe.
 
-O modo padrão prioriza a ordem de entrada na fila. Para cada conversa, seleciona uma pessoa disponível do departamento, priorizando quem está sem atendimentos e, a seguir, quem tem a menor carga e ainda tem capacidade. Se não houver capacidade, a conversa espera; a fila é reavaliada em encerramentos, transferências e mudanças na equipe. Perfis de supervisão e atendimento respeitam o escopo dos departamentos definidos.
+A atribuição considera departamento, presença e capacidade. A fila avança ao encerrar ou transferir uma conversa, ou quando um atendente volta a ficar disponível. A transação no Firestore decide a atribuição. O servidor transmite somente os dados autorizados para cada sessão.
 
-## Próxima etapa de implementação
+### Validação automatizada
 
-- Login individual com sessão de servidor e permissões verificadas em cada operação; presença e atualizações de conversa entre navegadores e dispositivos.
-- Banco compartilhado e atribuição transacional para que dois atendentes não recebam a mesma conversa. Persistir eventos, mensagens, classificações e histórico de transferência. Definir com o hospital o acesso e o ciclo de vida de dados de pacientes.
-- Integrar um único número pela WhatsApp Cloud API. Usar o [cadastro oficial da Meta](https://www.postman.com/meta/whatsapp-business-platform/documentation/du6gzjv/embedded-signup) e webhooks autenticados com deduplicação. Se o hospital já usa o WhatsApp Business App, verificar [elegibilidade para coexistência](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users/) no cadastro. A confirmação é apresentada pela Meta conforme o fluxo disponível para a conta.
-- Definir expediente e calendário, aplicar a mensagem fora do horário, implementar o caminho para atendimento humano e gerenciar modelos aprovados para mensagens fora da janela de atendimento, conforme a [política do WhatsApp Business](https://whatsappbusiness.com/policy/).
+```sh
+npm test
+```
+
+Para executar também o teste de integração, mantenha os emuladores acima rodando. No PowerShell:
+
+```powershell
+$env:RUN_FIREBASE_EMULATOR_TESTS = '1'
+$env:FIREBASE_PROJECT_ID = 'demo-hospital-de-olhos'
+$env:FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099'
+$env:FIRESTORE_EMULATOR_HOST = '127.0.0.1:8080'
+node --test tests/emulator.test.mjs
+Remove-Item Env:RUN_FIREBASE_EMULATOR_TESTS
+```
+
+O teste usa contas e contatos fictícios, duas sessões e um cliente Graph simulado. A prévia estática é independente e pode ser iniciada com `npm run dev` na porta 4173.
+
+## Configurar o serviço quando o domínio estiver disponível
+
+1. **Firebase.** Crie um projeto, ative e-mail/senha no Authentication e crie o Cloud Firestore. Publique as regras de `firestore.rules`, que bloqueiam acesso direto de clientes. Use credenciais do Admin SDK apenas no servidor. Defina `FIREBASE_PROJECT_ID`, `FIREBASE_WEB_API_KEY` e `FIREBASE_SERVICE_ACCOUNT_JSON` ou forneça Application Default Credentials. Retire as variáveis dos emuladores e inicialize o administrador no projeto escolhido. [Firebase Admin SDK](https://firebase.google.com/docs/admin/setup)
+2. **Railway.** Conecte o repositório privado pelo GitHub. O `railway.toml` define build, start e verificação de saúde. Cadastre as variáveis em **Variables** e defina `APP_ORIGIN` como a origem HTTPS pela qual a equipe vai acessar a central, sem barra final. O Railway injeta `PORT`. [Rede pública no Railway](https://docs.railway.com/networking/public-networking)
+3. **Hostinger.** Em **Settings → Networking**, adicione o subdomínio no Railway. Na zona DNS ativa, adicione o CNAME para o destino que o Railway fornecer e os registros adicionais que ele solicitar. Aguarde a confirmação do certificado antes de usar a URL. [Editor DNS da Hostinger](https://www.hostinger.com/support/how-to-use-hostingers-dns-zone-editor/)
+
+## Ativar o WhatsApp
+
+Cadastre o número empresarial na [plataforma oficial](https://www.postman.com/meta/whatsapp-business-platform/overview). Para manter um número existente no aplicativo WhatsApp Business, verifique a [elegibilidade para coexistência](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users/). A Meta indica o método de confirmação no cadastro.
+
+Preencha as seis variáveis `META_*` de `.env.example` no servidor. Use a versão Graph habilitada para o aplicativo. Configure `https://<domínio>/webhooks/whatsapp` como callback, use o mesmo token de verificação e assine o campo `messages`. O webhook confere a assinatura sobre o corpo bruto e aceita somente os eventos da conta e do número configurados.
+
+O primeiro contato recebe o menu salvo no pré-atendimento. A seleção encaminha o contato ao departamento. Se a próxima mensagem não corresponder a uma opção, o sistema encaminha para o departamento padrão. As respostas da equipe entram numa fila de envio registrada no Firestore. O painel mostra o estado do envio e os recibos da Meta. Fora da janela de 24 horas, a conversa aguarda nova mensagem do contato. Envio por modelos aprovados e automação por expediente ficam para uma etapa posterior. [Política do WhatsApp Business](https://whatsappbusiness.com/policy/)
+
+## Identidade visual
+
+Os SVGs da marca, a arte 3D e a folha de ícones com transparência ficam em `public/brand/`. O favicon 3D fica em `public/favicon-3d.png`. Os ativos 3D foram criados com a ferramenta integrada de geração de imagens, usando a cruz azul com olho e acabamento em bronze como referência visual. A folha reúne balão, headset, relógio e confirmação. Manrope e Fraunces são servidas localmente, junto com suas licenças.

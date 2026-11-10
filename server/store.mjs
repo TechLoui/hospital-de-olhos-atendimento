@@ -1,0 +1,438 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { applyAction, can, getVisibleConversations, initialState } from '../src/operations.js';
+
+const DAY = 86_400_000;
+const MAX_PHOTO_BYTES = 512 * 1024;
+const SYSTEM = 'system';
+const openActions = new Set(['receive', 'claim', 'close', 'transfer', 'setPresence', 'saveUser', 'saveDepartment', 'saveSettings']);
+const teamActions = new Set(['receive', 'close', 'transfer', 'setPresence', 'saveUser', 'saveSettings']);
+const conversationActions = new Set(['claim', 'reply', 'close', 'transfer']);
+const actionPermissions = {
+  claim: 'operate', reply: 'operate', close: 'operate', transfer: 'operate', setPresence: 'operate',
+  saveUser: 'manageUsers', saveDepartment: 'manageDepartments', saveCategory: 'manageCategories',
+  saveFlow: 'manageFlow', saveSettings: 'manageSettings', updateLead: 'viewLeads',
+};
+const iso = (timestamp = Date.now()) => new Date(timestamp).toISOString();
+const text = (value) => typeof value === 'string' ? value.trim() : '';
+const digest = (value) => createHash('sha256').update(value).digest('hex');
+const phoneDigits = (value) => text(value).replace(/\D/g, '');
+
+export class StoreError extends Error {
+  constructor(code, status, message) {
+    super(message);
+    this.name = 'StoreError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+function invalid(message) {
+  throw new StoreError('invalid_action', 400, message);
+}
+
+function requireProfile(user) {
+  if (!user?.active) throw new StoreError('forbidden', 403, 'Este perfil está indisponível.');
+  return user;
+}
+
+function requireSession(user) {
+  requireProfile(user);
+  if (user.mustChangePassword) throw new StoreError('password_change_required', 403, 'Altere a senha inicial para acessar o painel.');
+  return user;
+}
+
+function requireMetadata(snapshot) {
+  if (!snapshot.exists) throw new StoreError('not_initialized', 503, 'A operação do hospital ainda não foi configurada.');
+  return snapshot.data();
+}
+
+function validId(id) {
+  return typeof id === 'string' && id.length > 0 && Buffer.byteLength(id) <= 1500
+    && !id.includes('/') && id !== '.' && id !== '..' && !/^__.*__$/.test(id);
+}
+
+function documentData(snapshot) {
+  return snapshot.exists ? { ...snapshot.data(), id: snapshot.id } : undefined;
+}
+
+async function rows(transaction, query) {
+  return (await transaction.get(query)).docs.map(documentData);
+}
+
+function preview(summary) {
+  return { ...summary, messages: summary.lastMessage ? [summary.lastMessage] : [] };
+}
+
+function firstMessageAt(value, now) {
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? iso(Math.min(timestamp, now)) : iso(now);
+}
+
+function validateFlow(draft) {
+  if (draft?.options !== undefined && (!Array.isArray(draft.options) || draft.options.length > 10
+    || draft.options.some((option) => Array.from(text(option?.label)).length > 24 || text(option?.id).length > 200))) {
+    invalid('O menu do WhatsApp aceita até 10 opções e 24 caracteres por título.');
+  }
+  if (Array.from(text(draft?.welcome)).length > 1024) invalid('A mensagem de boas-vindas pode ter até 1024 caracteres.');
+}
+
+function outboxData(kind, to, body, at, extra) {
+  return { kind, to, body, status: 'pending', createdAt: at, nextAttemptAt: at, attempts: 0, ...extra };
+}
+
+function compareActivity(left, right) {
+  return (right.lastMessage?.at ?? right.createdAt).localeCompare(left.lastMessage?.at ?? left.createdAt);
+}
+
+function jpegBytes(photo) {
+  if (photo?.mime !== 'image/jpeg') invalid('Escolha uma imagem JPEG.');
+  const data = photo.data;
+  const isBase64 = typeof data === 'string' && data.length <= Math.ceil(MAX_PHOTO_BYTES / 3) * 4
+    && /^[A-Za-z0-9+/]+={0,2}$/.test(data);
+  const bytes = Buffer.isBuffer(data) ? data : isBase64 ? Buffer.from(data, 'base64') : null;
+  if (!bytes || bytes.length < 4 || bytes.length > MAX_PHOTO_BYTES
+    || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
+    invalid('Escolha uma imagem JPEG de até 512 KB.');
+  }
+  return bytes;
+}
+
+export function createStore(db) {
+  const meta = db.doc('hospitalOperations/main');
+  const collection = (name) => meta.collection(name);
+  const users = collection('users');
+  const photos = collection('photos');
+  const departments = collection('departments');
+  const categories = collection('categories');
+  const conversations = collection('conversations');
+  const leads = collection('leads');
+  const audit = collection('audit');
+  const processed = collection('processedMessages');
+  const intake = collection('pendingIntake');
+  const outbox = collection('whatsappOutbox');
+  const openConversations = conversations.where('status', 'in', ['queued', 'active']);
+
+  async function getUser(id) {
+    if (!validId(id) || id === SYSTEM) return undefined;
+    return documentData(await users.doc(id).get());
+  }
+
+  async function init(bootstrapUser) {
+    return db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(meta);
+      if (snapshot.exists) return snapshot.data().revision;
+      const id = bootstrapUser?.id ?? bootstrapUser?.uid;
+      const email = text(bootstrapUser?.email).toLowerCase();
+      const name = text(bootstrapUser?.name);
+      if (!validId(id) || id === SYSTEM || !email || !name) {
+        throw new StoreError('not_initialized', 503, 'Configure a conta administrativa inicial antes de iniciar a operação.');
+      }
+      const defaults = initialState();
+      transaction.create(meta, { revision: 1, flow: defaults.flow, settings: defaults.settings });
+      transaction.create(users.doc(id), {
+        id, name, email, role: 'admin', departmentIds: [], status: 'available',
+        active: true, capacity: defaults.settings.capacity, mustChangePassword: false,
+      });
+      for (const department of defaults.departments) transaction.create(departments.doc(department.id), department);
+      for (const category of defaults.categories) transaction.create(categories.doc(category.id), category);
+      return 1;
+    });
+  }
+
+  function profileRef(actorId) {
+    if (!validId(actorId) || actorId === SYSTEM) requireProfile(undefined);
+    return users.doc(actorId);
+  }
+
+  async function read(actorId) {
+    const actorRef = profileRef(actorId);
+    return db.runTransaction(async (transaction) => {
+      const metadata = requireMetadata(await transaction.get(meta));
+      const actor = requireProfile(documentData(await transaction.get(actorRef)));
+      if (actor.mustChangePassword) {
+        return {
+          revision: metadata.revision, currentUserId: actorId, users: [actor],
+          conversations: [], leads: [], departments: [], categories: [], audit: [],
+          flow: { options: [] }, settings: {},
+        };
+      }
+      const cutoff = iso(Date.now() - 31 * DAY);
+      const [team, sectors, reasons, open, recent, recentLeads, activeLeads, recentAudit] = await Promise.all([
+        rows(transaction, users), rows(transaction, departments), rows(transaction, categories),
+        rows(transaction, openConversations), rows(transaction, conversations.where('closedAt', '>=', cutoff)),
+        rows(transaction, leads.where('createdAt', '>=', cutoff)),
+        rows(transaction, leads.where('status', 'in', ['new', 'in_progress'])),
+        actor.role === 'admin' ? rows(transaction, audit.orderBy('at', 'desc').limit(150)) : [],
+      ]);
+      const visibleLeads = [...new Map([...activeLeads, ...recentLeads].map((lead) => [lead.id, lead])).values()];
+      return {
+        ...metadata, currentUserId: actorId, users: team, departments: sectors, categories: reasons,
+        conversations: [...open, ...recent].sort(compareActivity).map(preview),
+        leads: visibleLeads.sort((left, right) => right.createdAt.localeCompare(left.createdAt)),
+        audit: recentAudit,
+      };
+    }, { readOnly: true });
+  }
+
+  async function readConversation(actorId, id) {
+    const actorRef = profileRef(actorId);
+    if (!validId(id)) throw new StoreError('not_found', 404, 'Atendimento indisponível.');
+    const ref = conversations.doc(id);
+    return db.runTransaction(async (transaction) => {
+      const [actorSnapshot, itemSnapshot] = await Promise.all([transaction.get(actorRef), transaction.get(ref)]);
+      const actor = requireSession(documentData(actorSnapshot));
+      const item = documentData(itemSnapshot);
+      if (!item || !getVisibleConversations({ currentUserId: actorId, users: [actor], conversations: [item] }).length) {
+        throw new StoreError('not_found', 404, 'Atendimento indisponível.');
+      }
+      const messages = await rows(transaction, ref.collection('messages').orderBy('sequence'));
+      await Promise.all(messages.filter((message) => message.outboxId).map(async (message) => {
+        const delivery = (await transaction.get(outbox.doc(message.outboxId))).data();
+        if (delivery) message.deliveryStatus = delivery.deliveryStatus ?? delivery.status;
+      }));
+      return { ...item, messages };
+    }, { readOnly: true });
+  }
+
+  async function actionState(transaction, metadata, actorId, actor, action) {
+    const type = action.type;
+    const [team, sectors, reasons, subjects, leadSnapshot] = await Promise.all([
+      teamActions.has(type) ? rows(transaction, users) : actor ? [actor] : [],
+      rows(transaction, departments),
+      ['close', 'saveDepartment', 'saveCategory'].includes(type) ? rows(transaction, categories) : [],
+      openActions.has(type) ? rows(transaction, openConversations)
+        : type === 'reply' ? transaction.get(conversations.doc(action.id)).then(documentData).then((item) => item ? [item] : []) : [],
+      type === 'updateLead' ? transaction.get(leads.doc(action.id)) : null,
+    ]);
+    return {
+      ...metadata, currentUserId: actorId, users: team, departments: sectors, categories: reasons,
+      conversations: subjects.map(preview), leads: leadSnapshot?.exists ? [documentData(leadSnapshot)] : [], audit: [],
+    };
+  }
+
+  function writeRows(transaction, target, previous, next) {
+    const before = new Map(previous.map((item) => [item.id, item]));
+    for (const item of next) {
+      const existing = before.get(item.id);
+      if (!existing) transaction.create(target.doc(item.id), item);
+      else if (!isDeepStrictEqual(item, existing)) transaction.set(target.doc(item.id), item);
+    }
+  }
+
+  function writeConversations(transaction, previous, next) {
+    const before = new Map(previous.map((item) => [item.id, item]));
+    for (const item of next) {
+      const existing = before.get(item.id);
+      if (isDeepStrictEqual(item, existing)) continue;
+      const ref = conversations.doc(item.id);
+      const { messages, messageCount = 0, lastMessage = null, ...fields } = item;
+      let sequence = messageCount;
+      let latest = lastMessage;
+      for (const message of messages.slice(existing?.messages.length ?? 0)) {
+        const id = String(++sequence);
+        latest = { ...message, id, sequence };
+        transaction.create(ref.collection('messages').doc(id), latest);
+      }
+      const summary = { ...fields, messageCount: sequence, lastMessage: latest };
+      if (existing) transaction.set(ref, summary);
+      else transaction.create(ref, summary);
+    }
+  }
+
+  function writeState(transaction, previous, next, update = {}) {
+    const revision = previous.revision + 1;
+    writeRows(transaction, users, previous.users, next.users);
+    writeRows(transaction, departments, previous.departments, next.departments);
+    writeRows(transaction, categories, previous.categories, next.categories);
+    writeRows(transaction, leads, previous.leads, next.leads);
+    writeRows(transaction, audit, previous.audit, next.audit);
+    writeConversations(transaction, previous.conversations, next.conversations);
+    transaction.update(meta, {
+      revision,
+      ...(!isDeepStrictEqual(previous.flow, next.flow) ? { flow: next.flow } : {}),
+      ...(!isDeepStrictEqual(previous.settings, next.settings) ? { settings: next.settings } : {}),
+      ...update,
+    });
+    return revision;
+  }
+
+  function perform(state, action, options) {
+    try {
+      return applyAction(state, action, options);
+    } catch (error) {
+      throw new StoreError('invalid_action', 400, error.message);
+    }
+  }
+
+  async function receiveWhatsapp(action) {
+    const externalId = text(action.externalMessageId);
+    const recipient = text(action.recipient) || phoneDigits(action.phone);
+    const phone = phoneDigits(action.phone);
+    if (!externalId || externalId.length > 512 || !recipient || recipient.length > 256) invalid('Evento de mensagem inválido.');
+    const eventRef = processed.doc(digest(externalId));
+    const recipientRef = intake.doc(digest(recipient));
+    const phoneRef = phone && phone !== recipient ? intake.doc(digest(phone)) : null;
+    return db.runTransaction(async (transaction) => {
+      const now = Date.now();
+      const at = iso(now);
+      const inboundAt = firstMessageAt(action.externalAt, now);
+      const metadata = requireMetadata(await transaction.get(meta));
+      if ((await transaction.get(eventRef)).exists) return { revision: metadata.revision, duplicate: true };
+      const [state, pending, alias] = await Promise.all([
+        actionState(transaction, metadata, SYSTEM, null, action),
+        transaction.get(recipientRef),
+        phoneRef ? transaction.get(phoneRef) : null,
+      ]);
+      const existing = state.conversations.find((item) => item.recipient === recipient
+        || (phone && phoneDigits(item.phone) === phone));
+      const activePending = [pending, alias].find((snapshot) => snapshot?.exists
+        && Date.parse(snapshot.data().storedAt) > now - DAY);
+      const optionId = text(action.optionId);
+      const body = text(action.text).slice(0, 4096);
+      const name = text(action.name).slice(0, 120) || 'Contato do WhatsApp';
+      const update = { whatsappLastInboundAt: at };
+      transaction.create(eventRef, { receivedAt: at });
+
+      if (!existing && !activePending && !optionId && Date.parse(inboundAt) > now - DAY) {
+        transaction.set(recipientRef, { storedAt: at, text: body || 'Mensagem recebida.', at: inboundAt });
+        transaction.create(outbox.doc(randomUUID()), outboxData('menu', recipient, metadata.flow.welcome, at, {
+          options: metadata.flow.options.map(({ id, label }) => ({ id, label })),
+        }));
+        const revision = metadata.revision + 1;
+        transaction.update(meta, { ...update, revision });
+        return { revision };
+      }
+
+      const numericChoice = /^[1-9]\d?$/.test(body) ? Number(body) : 0;
+      const first = activePending?.data();
+      const next = perform(state, {
+        type: 'receive', name, phone, text: body || 'Mensagem recebida.',
+        optionId: optionId || metadata.flow.options[numericChoice - 1]?.id,
+      }, {
+        at,
+        whatsapp: {
+          recipient, at: inboundAt, existingConversationId: existing?.id,
+          firstMessage: first && !existing ? { text: first.text, from: 'patient', at: first.at } : undefined,
+        },
+      });
+      if (pending.exists) transaction.delete(recipientRef);
+      if (alias?.exists) transaction.delete(phoneRef);
+      return { revision: writeState(transaction, state, next, update) };
+    });
+  }
+
+  async function act(actorId, action, { allowCreateWithId = false } = {}) {
+    if (actorId === SYSTEM) {
+      if (action?.type !== 'receive') invalid('Ação de sistema inválida.');
+      return receiveWhatsapp(action);
+    }
+    const actorRef = profileRef(actorId);
+    if (!action || !Object.hasOwn(actionPermissions, action.type)) invalid('Ação indisponível na operação.');
+    if ((conversationActions.has(action.type) || action.type === 'updateLead') && !validId(action.id)) invalid('Identificador inválido.');
+    if (action.type === 'saveUser' && (!validId(action.user?.id) || action.user.id === SYSTEM)) invalid('Vincule uma conta de acesso válida.');
+    if (action.type === 'saveFlow') validateFlow(action.flow);
+
+    await db.runTransaction(async (transaction) => {
+      const metadata = requireMetadata(await transaction.get(meta));
+      const actor = requireSession(documentData(await transaction.get(actorRef)));
+      if (!can({ currentUserId: actorId, users: [actor] }, actionPermissions[action.type])) {
+        throw new StoreError('forbidden', 403, 'Seu perfil não tem permissão para esta ação.');
+      }
+      const state = await actionState(transaction, metadata, actorId, actor, action);
+      const subject = conversationActions.has(action.type)
+        ? getVisibleConversations(state).find((item) => item.id === action.id) : null;
+      if (conversationActions.has(action.type) && !subject) throw new StoreError('not_found', 404, 'Atendimento indisponível.');
+      if (action.type === 'saveUser' && !allowCreateWithId) {
+        const existing = state.users.find((user) => user.id === action.user.id);
+        if (existing && action.user.email !== undefined && text(action.user.email).toLowerCase() !== existing.email) {
+          invalid('O e-mail de acesso não pode ser alterado nesta tela.');
+        }
+      }
+      const at = iso();
+      if (action.type === 'reply') {
+        if (subject.channel !== 'whatsapp' || !subject.recipient) invalid('Este atendimento não tem um canal de envio ativo.');
+        if (!(Date.parse(subject.lastInboundAt) + DAY > Date.parse(at))) {
+          throw new StoreError('whatsapp_window_closed', 409, 'A janela de 24 horas terminou. Aguarde uma nova mensagem do contato.');
+        }
+        if (Array.from(text(action.text)).length > 4096) invalid('A mensagem pode ter até 4096 caracteres.');
+      }
+      const next = perform(state, action, { at, allowCreateWithId: action.type === 'saveUser' && allowCreateWithId });
+      if (action.type === 'reply') {
+        const outboxRef = outbox.doc(randomUUID());
+        const message = next.conversations.find((item) => item.id === action.id).messages.at(-1);
+        message.outboxId = outboxRef.id;
+        message.deliveryStatus = 'pending';
+        transaction.create(outboxRef, outboxData('text', subject.recipient, message.text, at, {
+          conversationId: subject.id,
+          messageId: String((subject.messageCount ?? 0) + 1),
+        }));
+      }
+      writeState(transaction, state, next);
+    });
+    return read(actorId);
+  }
+
+  async function setPasswordChanged(id) {
+    const ref = profileRef(id);
+    return db.runTransaction(async (transaction) => {
+      const metadata = requireMetadata(await transaction.get(meta));
+      const user = requireProfile(documentData(await transaction.get(ref)));
+      if (!user.mustChangePassword) return user;
+      transaction.update(ref, { mustChangePassword: false });
+      transaction.update(meta, { revision: metadata.revision + 1 });
+      return { ...user, mustChangePassword: false };
+    });
+  }
+
+  async function updateUserPreference(id, change) {
+    const ref = profileRef(id);
+    return db.runTransaction(async (transaction) => {
+      const metadata = requireMetadata(await transaction.get(meta));
+      const user = requireSession(documentData(await transaction.get(ref)));
+      const next = change(user, transaction);
+      transaction.set(ref, next);
+      transaction.update(meta, { revision: metadata.revision + 1 });
+      return next;
+    });
+  }
+
+  async function setProfilePhoto(id, photo) {
+    const data = photo === null ? null : jpegBytes(photo);
+    return updateUserPreference(id, (user, transaction) => {
+      const ref = photos.doc(id);
+      if (!data) {
+        const { avatarVersion, ...profile } = user;
+        transaction.delete(ref);
+        return profile;
+      }
+      const version = randomUUID();
+      transaction.set(ref, { data, mime: 'image/jpeg', version });
+      return { ...user, avatarVersion: version };
+    });
+  }
+
+  async function getProfilePhoto(id) {
+    if (!validId(id) || id === SYSTEM) return undefined;
+    const photo = (await photos.doc(id).get()).data();
+    return photo ? { ...photo, data: Buffer.from(photo.data) } : undefined;
+  }
+
+  async function markNotificationsRead(id) {
+    return updateUserPreference(id, (user) => {
+      const at = iso();
+      return { ...user, notificationsReadAt: user.notificationsReadAt > at ? user.notificationsReadAt : at };
+    });
+  }
+
+  function subscribe(onRevision, onError) {
+    return meta.onSnapshot((snapshot) => {
+      if (snapshot.exists) onRevision(snapshot.data().revision);
+    }, onError);
+  }
+
+  return {
+    init, read, act, getUser, readConversation, setPasswordChanged, subscribe,
+    setProfilePhoto, getProfilePhoto, markNotificationsRead,
+  };
+}
