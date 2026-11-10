@@ -19,6 +19,7 @@ const dayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo',
 const dayLabel = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: 'numeric', month: 'long' });
 const compactDate = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: 'numeric', month: 'short' });
 const count = new Intl.NumberFormat('pt-BR');
+const conversationCount = (total) => `${count.format(total)} ${total === 1 ? 'conversa' : 'conversas'}`;
 
 const statusBadge = (status) => badge(...(statuses[status] ?? ['—', 'gray']));
 const latestMessage = (conversation) => conversation.messages?.at(-1);
@@ -77,14 +78,14 @@ function inboxList({ actor, state, view, matches, scoped, tab, selected, departm
   return `<aside class="inbox-list" aria-labelledby="inbox-conversations-title">
     <div class="inbox-list-head">
       <h2 id="inbox-conversations-title">Conversas</h2>
-      <span class="count-pill" aria-label="${count.format(matches.length)} conversas">${count.format(matches.length)}</span>
+      <span class="count-pill" aria-label="${conversationCount(matches.length)}">${count.format(matches.length)}</span>
     </div>
     <div class="inbox-filters">
       <label class="search-box">${icon('search', 17)}<input data-action="inbox-search" aria-label="Buscar conversa" type="search"
         autocomplete="off" placeholder="Nome, telefone ou mensagem" value="${esc(view.query ?? '')}"></label>
       <div class="inbox-tabs" role="group" aria-label="Status da conversa">
         ${tabs.map(([key, label]) => `<button type="button" class="${tab === key ? 'is-active' : ''}" data-action="inbox-tab"
-          data-id="${key}" aria-pressed="${tab === key}" aria-label="${label}, ${count.format(counts[key])} conversas">
+          data-id="${key}" aria-pressed="${tab === key}" aria-label="${label}, ${conversationCount(counts[key])}">
           ${label}${key === 'queued' && counts[key] ? `<span class="inbox-tab-count" aria-hidden="true">${count.format(counts[key])}</span>` : ''}
         </button>`).join('')}
       </div>
