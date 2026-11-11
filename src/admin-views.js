@@ -24,10 +24,6 @@ const roleOptions = Object.entries(roles).map(([value, [label]]) => [value, labe
 const presenceOptions = Object.entries(presence).map(([value, [label]]) => [value, label]);
 const leadOptions = Object.entries(leadStatus).map(([value, [label]]) => [value, label]);
 const yesNo = [['true', 'Ativo'], ['false', 'Inativo']];
-const adminGlyphs = {
-  team: 'users', roles: 'shield', departments: 'building', flow: 'flow', categories: 'tag',
-  leads: 'leads', reports: 'chart', whatsapp: 'whatsapp', settings: 'settings', audit: 'audit',
-};
 const auditDay = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'America/Sao_Paulo' });
 const auditHour = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Sao_Paulo' });
 
@@ -40,7 +36,7 @@ function modalButton(label, glyph, name, id = '', primary = false) {
 }
 
 function adminHeader(title, description, actions = '') {
-  return `<header class="page-head admin-header reveal">
+  return `<header class="page-head admin-header">
     <div class="admin-header-copy">
       <h1>${esc(title)}</h1>
       <p class="page-description">${esc(description)}</p>
@@ -50,7 +46,7 @@ function adminHeader(title, description, actions = '') {
 }
 
 function panel(title, description, content, action = '', kind = '') {
-  return `<section class="panel admin-section reveal${kind ? ` admin-section-${kind}` : ''}">
+  return `<section class="panel admin-section${kind ? ` admin-section-${kind}` : ''}">
     <div class="panel-head">
       <div><h2>${title}</h2>${description ? `<p>${description}</p>` : ''}</div>
       ${action ? `<div class="admin-panel-actions">${action}</div>` : ''}
@@ -62,7 +58,7 @@ function panel(title, description, content, action = '', kind = '') {
 function table(headers, rows, emptyText) {
   if (!rows.length) return emptyState('inbox', emptyText);
   return `<div class="table-wrap admin-table-wrap"><table class="data-table admin-data-table" role="table">
-    <thead role="rowgroup"><tr role="row">${headers.map((label) => `<th scope="col" role="columnheader">${label}</th>`).join('')}</tr></thead>
+    <thead role="rowgroup"><tr role="row">${headers.map((label) => `<th scope="col" role="columnheader" data-column="${esc(label)}">${label}</th>`).join('')}</tr></thead>
     <tbody role="rowgroup">${rows.map((cells) => `<tr role="row">${cells.map((cell, index) =>
       `<td role="cell" data-column="${esc(headers[index])}">${cell}</td>`).join('')}</tr>`).join('')}</tbody>
   </table></div>`;
@@ -92,19 +88,19 @@ function matchesSearch(query, fields) {
 
 function filterSearch(label, placeholder, value) {
   return `<label class="admin-filter-field admin-filter-search">
-    <span>${label}</span>
+    <span class="sr-only">${label}</span>
     <span class="admin-filter-input">${icon('search', 17)}<input type="search" data-admin-filter="query"
       value="${esc(value ?? '')}" placeholder="${esc(placeholder)}" autocomplete="off" maxlength="150"></span>
   </label>`;
 }
 
 function filterSelect(key, label, options, value) {
-  return `<label class="admin-filter-field"><span>${label}</span><select data-admin-filter="${key}">
+  return `<label class="admin-filter-field"><span class="sr-only">${label}</span><select data-admin-filter="${key}">
     ${selectOptions(options, value ?? '')}</select></label>`;
 }
 
 function filterDepartments(state, selected) {
-  return filterSelect('department', 'Departamento', [['', 'Todos'], ...state.departments.map(({ id, name }) => [id, name])], selected);
+  return filterSelect('department', 'Departamento', [['', 'Departamentos'], ...state.departments.map(({ id, name }) => [id, name])], selected);
 }
 
 function filterToolbar(controls, status) {
@@ -152,13 +148,8 @@ function field(label, control, hint = '') {
 }
 
 function stats(values) {
-  return `<div class="stat-grid admin-stat-grid">${values.map(([label, value, description, glyph, tone = 'blue']) => `
-    <section class="panel admin-stat reveal" data-tone="${tone}">
-      <div class="admin-stat-copy">
-        <p>${label}</p><strong>${value}</strong><small>${description}</small>
-      </div>
-      <span class="admin-metric-art">${icon(glyph, 21)}</span>
-    </section>`).join('')}</div>`;
+  return `<dl class="admin-report-metrics" aria-label="Indicadores do período">${values.map(([label, value, description]) => `
+    <div><dt>${label}</dt><dd><strong>${value}</strong><small>${description}</small></dd></div>`).join('')}</dl>`;
 }
 
 function guide(title, glyph, steps) {
@@ -196,19 +187,20 @@ function team(state, { filters }) {
   });
   const count = resultCount(filtered.length, state.users.length, 'pessoa', 'pessoas');
   const controls = filterSearch('Buscar pessoa', 'Nome ou e-mail', filters.query)
-    + filterSelect('role', 'Perfil', [['', 'Todos os perfis'], ...roleOptions], filters.role)
+    + filterSelect('role', 'Perfil', [['', 'Perfis'], ...roleOptions], filters.role)
     + filterDepartments(state, filters.department)
-    + filterSelect('status', 'Presença', [['', 'Qualquer presença'], ...presenceOptions, ['suspended', 'Acesso suspenso']], filters.status);
+    + filterSelect('status', 'Presença', [['', 'Presença'], ...presenceOptions, ['suspended', 'Acesso suspenso']], filters.status);
   const contents = rows.length ? table(['Nome', 'Perfil', 'Departamentos', 'Presença', 'Capacidade', 'Ações'], rows)
     : state.users.length ? filteredEmpty('users', 'Nenhuma pessoa encontrada')
       : emptyState('users', 'Nenhuma pessoa cadastrada', 'Cadastre a primeira pessoa para configurar seu acesso.',
         modalButton('Novo usuário', 'plus', 'user', '', true));
   const available = state.users.filter((user) => user.active && user.status === 'available').length;
-  return adminHeader('Usuários e equipe', 'Gerencie os acessos, os departamentos e a capacidade de atendimento de cada pessoa.',
-    modalButton('Novo usuário', 'plus', 'user', '', true)) +
-    panel('Equipe cadastrada', `${available} ${available === 1 ? 'pessoa disponível' : 'pessoas disponíveis'} agora.`,
-      filterToolbar(controls, count) + filterResults(count, contents),
-      button('Perfis e permissões', 'shield', 'data-page="roles"'), 'records');
+  return adminHeader('Usuários e equipe', `${available} ${available === 1 ? 'pessoa disponível' : 'pessoas disponíveis'} agora`,
+    `${modalButton('Novo usuário', 'plus', 'user', '', true)}
+      <button class="admin-text-action" type="button" data-page="roles">Perfis e permissões ${icon('arrow', 15)}</button>`) +
+    `<section class="admin-register" aria-label="Usuários cadastrados">
+      ${filterToolbar(controls, count)}${filterResults(count, contents)}
+    </section>`;
 }
 
 function effectiveCapacity(state, user) {
@@ -222,8 +214,8 @@ function permissionCell(allowed, scope) {
 }
 
 function permissions() {
-  const cards = Object.values(roles).map(([label, tone, glyph, description]) => `<section class="panel admin-role reveal" data-tone="${tone}">
-    <div class="admin-role-heading"><span class="admin-role-art">${icon(glyph, 20)}</span><h2>${label}</h2></div>
+  const cards = Object.values(roles).map(([label, , glyph, description]) => `<section class="admin-role">
+    <div class="admin-role-heading"><span class="admin-role-art">${icon(glyph, 16)}</span><h2>${label}</h2></div>
     <p>${description}</p>
   </section>`).join('');
   const access = [
@@ -255,30 +247,31 @@ function departments(state, { filters }) {
     const members = state.users.filter((user) => user.active && user.departmentIds.includes(department.id)).length;
     const active = state.conversations.filter((item) => item.departmentId === department.id && item.status === 'active').length;
     const queued = state.conversations.filter((item) => item.departmentId === department.id && item.status === 'queued').length;
-    return `<section class="panel admin-department" style="--department-color:${colorValue(department.color)}">
-      <div class="admin-department-top">
-        <span class="admin-department-symbol">${icon('building', 20)}</span>
-        <div class="admin-department-title"><h2>${esc(department.name)}</h2><p>${esc(department.description || 'Departamento de atendimento')}</p></div>
-        ${department.active ? badge('Ativo', 'green') : badge('Inativo', 'gray')}
+    return `<li class="admin-department-entry" style="--department-color:${colorValue(department.color)}">
+      <div class="admin-department-top"><span class="admin-department-swatch"></span>
+        <div class="admin-department-title"><h2>${esc(department.name)}</h2>${department.description ? `<p>${esc(department.description)}</p>` : ''}</div>
       </div>
+      <div class="admin-department-status">${department.active ? badge('Ativo', 'green') : badge('Inativo', 'gray')}</div>
       <dl class="admin-department-counts">
-        <div><dt>Pessoas</dt><dd>${members}</dd></div>
-        <div><dt>Em atendimento</dt><dd>${active}</dd></div>
+        <div><dt>Equipe</dt><dd>${members}</dd></div>
+        <div><dt>Em curso</dt><dd>${active}</dd></div>
         <div><dt>Na fila</dt><dd>${queued}</dd></div>
       </dl>
-      <div class="admin-department-action">${modalButton('Editar departamento', 'edit', 'department', department.id)}</div>
-    </section>`;
+      <div class="admin-department-action">${modalButton('Editar', 'edit', 'department', department.id)}</div>
+    </li>`;
   });
   const count = resultCount(filtered.length, state.departments.length, 'departamento', 'departamentos');
   const controls = filterSearch('Buscar departamento', 'Nome ou descrição', filters.query)
     + filterSelect('status', 'Status', [['', 'Todos os status'], ['active', 'Ativos'], ['inactive', 'Inativos']], filters.status);
-  const contents = cards.length ? `<div class="admin-departments">${cards.join('')}</div>`
-    : `<div class="panel">${state.departments.length ? filteredEmpty('building', 'Nenhum departamento encontrado')
+  const contents = cards.length ? `<ul class="admin-department-list">${cards.join('')}</ul>`
+    : `${state.departments.length ? filteredEmpty('building', 'Nenhum departamento encontrado')
       : emptyState('building', 'Nenhum departamento cadastrado', 'Crie um departamento para organizar sua primeira fila.',
-        modalButton('Novo departamento', 'plus', 'department', '', true))}</div>`;
-  return adminHeader('Departamentos', 'Organize a equipe por área e acompanhe as filas de cada departamento.',
+        modalButton('Novo departamento', 'plus', 'department', '', true))}`;
+  return adminHeader('Departamentos', 'Equipe e fila por setor',
     modalButton('Novo departamento', 'plus', 'department', '', true)) +
-    `<div class="panel admin-standalone-toolbar">${filterToolbar(controls, count)}</div>${filterResults(count, contents)}`;
+    `<section class="admin-register" aria-label="Diretório de departamentos">
+      ${filterToolbar(controls, count)}${filterResults(count, contents)}
+    </section>`;
 }
 
 function flow(state) {
@@ -318,10 +311,10 @@ function flow(state) {
     ${menu ? `<ul>${menu}</ul>` : ''}
     ${remaining > 0 ? `<small>Mais ${remaining} ${remaining === 1 ? 'opção' : 'opções'} no menu</small>` : ''}
   </div><div class="admin-saved-menu-default"><span>Destino padrão</span><strong>${esc(departmentName(state, flow.fallbackDepartmentId))}</strong></div>`;
-  return adminHeader('Pré-atendimento', 'Monte o menu inicial do WhatsApp e direcione cada contato para a equipe certa.',
+  return adminHeader('Pré-atendimento', 'Mensagem inicial e encaminhamento pelo WhatsApp',
     modalButton('Ver fluxo salvo', 'eye', 'flow-preview')) +
-    `<div class="admin-settings">${panel('Fluxo de entrada', 'Personalize as mensagens e a distribuição por departamento.', fields)}
-      ${panel('Menu salvo', 'Mensagem e destinos em uso.', preview, '', 'preview')}
+    `<div class="admin-settings admin-flow-layout">${panel('Editar fluxo', '', fields)}
+      ${panel('Menu em uso', '', preview, '', 'preview')}
     </div>`;
 }
 
@@ -358,15 +351,13 @@ function leads(state, { filters }) {
   const rows = filtered.map((lead) => {
     const name = state.categories.find((category) => category.id === lead.categoryId)?.name ?? '—';
     return [
-      person(lead.name),
-      esc(name),
+      person(lead.name, name),
       esc(departmentName(state, lead.departmentId)),
-      badge(...leadStatus[lead.status]),
       `<time datetime="${esc(lead.createdAt)}">${fmtDate(lead.createdAt)}</time>`,
       `<form class="admin-inline-form" data-form="lead">
         <input name="id" type="hidden" value="${esc(lead.id)}">
         <select name="status" aria-label="Novo status para ${esc(lead.name)}">${selectOptions(leadOptions, lead.status)}</select>
-        <button type="submit" class="btn btn-secondary" aria-label="Atualizar lead de ${esc(lead.name)}">Salvar</button>
+        <button type="submit" class="btn btn-secondary" aria-label="Salvar etapa de ${esc(lead.name)}">Salvar</button>
       </form>`,
     ];
   });
@@ -374,16 +365,15 @@ function leads(state, { filters }) {
   const controls = filterSearch('Buscar lead', 'Contato, motivo ou destino', filters.query)
     + filterSelect('status', 'Etapa', [['', 'Todas as etapas'], ...leadOptions], filters.status)
     + filterDepartments(state, filters.department);
-  const contents = rows.length ? table(['Contato', 'Motivo', 'Destino', 'Status', 'Recebido em', 'Atualizar status'], rows)
+  const contents = rows.length ? table(['Contato e motivo', 'Destino', 'Recebido em', 'Etapa'], rows)
     : visible.length ? filteredEmpty('leads', 'Nenhum lead encontrado')
       : emptyState('leads', 'Nenhum lead encaminhado', 'Os contatos aparecerão aqui quando um atendimento for encerrado com um motivo que gera lead.');
-  return adminHeader('Leads', 'Acompanhe os contatos encaminhados a partir dos motivos de encerramento.',
+  const pending = visible.filter((lead) => lead.status === 'new').length;
+  return adminHeader('Leads', `${pending} ${pending === 1 ? 'contato aguardando' : 'contatos aguardando'} acompanhamento`,
     visible.length ? button('Exportar CSV', 'download', 'data-action="export-leads"') : '') +
-    panel('Encaminhamentos', 'Atualize o status à medida que cada contato avança.',
-      filterToolbar(controls, count) + filterResults(count, contents),
-      sectionSummary([['novos', visible.filter((lead) => lead.status === 'new').length],
-        ['em andamento', visible.filter((lead) => lead.status === 'in_progress').length],
-        ['convertidos', visible.filter((lead) => lead.status === 'converted').length]]), 'records');
+    `<section class="admin-register" aria-label="Contatos encaminhados">
+      ${filterToolbar(controls, count)}${filterResults(count, contents)}
+    </section>`;
 }
 
 function dateLabel(date) {
@@ -403,10 +393,11 @@ function reports(state, { reportDays }) {
       <span style="--bar-height:${(day.closed / maxTick) * 100}%" class="admin-chart-closed"></span>
     </div><small>${dateLabel(day.date)}</small>
   </div>`).join('');
-  const rows = report.departments.map((department) => [
-    `<span class="admin-department-name"><i class="admin-dot" style="background:${colorValue(department.color)}"></i><strong>${esc(department.name)}</strong></span>`,
-    department.received, department.active, department.queued, department.closed,
-  ]);
+  const units = report.departments.map((department) => `<li>
+    <span class="admin-department-name"><i class="admin-dot" style="background:${colorValue(department.color)}"></i><strong>${esc(department.name)}</strong></span>
+    <dl><div><dt>Recebidos</dt><dd>${department.received}</dd></div><div><dt>Encerrados</dt><dd>${department.closed}</dd></div>
+      <div><dt>Em curso</dt><dd>${department.active}</dd></div><div><dt>Na fila</dt><dd>${department.queued}</dd></div></dl>
+  </li>`).join('');
   const avg = report.avgFirstResponseMinutes;
   const number = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
   const legend = `<div class="admin-chart-legend">
@@ -414,29 +405,30 @@ function reports(state, { reportDays }) {
     <span><i class="admin-dot admin-chart-closed"></i> Encerrados</span>
   </div>`;
   const daily = report.daily.map((day) => [dateLabel(day.date), day.received, day.closed]);
-  return adminHeader('Relatórios', 'Acompanhe o volume de conversas, o tempo de resposta e a distribuição por departamento.',
+  return adminHeader('Relatórios', 'Volume de atendimento e tempo de resposta',
     `<select class="btn btn-secondary" data-action="report-range" aria-label="Período do relatório">${selectOptions([['7', 'Últimos 7 dias'], ['14', 'Últimos 14 dias'], ['30', 'Últimos 30 dias']], String(reportDays))}</select>`) +
     stats([
-      ['Recebidos', report.received, 'Conversas recebidas no período', 'inbox'],
-      ['Encerrados', report.closed, 'Conversas concluídas no período', 'check-circle', 'green'],
-      ['Primeira resposta', avg == null ? '—' : `${number.format(avg)} min`, 'Tempo médio até o primeiro retorno', 'clock', 'amber'],
-      ['Dentro do SLA', report.slaPercent == null ? '—' : `${number.format(report.slaPercent)}%`, `Meta de ${state.settings.slaMinutes} min para responder`, 'activity', 'purple'],
+      ['Recebidos', report.received, 'Conversas abertas no período'],
+      ['Encerrados', report.closed, 'Conversas concluídas no período'],
+      ['Primeira resposta', avg == null ? '—' : `${number.format(avg)} min`, 'Tempo médio até o retorno'],
+      ['Dentro do SLA', report.slaPercent == null ? '—' : `${number.format(report.slaPercent)}%`, `Meta de ${state.settings.slaMinutes} min`],
     ]) +
-    panel('Volume de atendimento', 'Conversas recebidas e encerradas por dia.',
+    `<div class="admin-report-layout">${panel('Conversas por dia', '',
       `<div class="admin-chart-frame">
         <div class="admin-chart-axis" aria-hidden="true">${ticks}</div>
         <div class="admin-report-chart${reportDays > 14 ? ' admin-report-chart-dense' : ''}">${bars}</div>
       </div><details class="admin-report-details"><summary>Ver dados por dia</summary>
         ${table(['Dia', 'Recebidos', 'Encerrados'], daily, 'Nenhum dado para o período.')}
-      </details>`, legend) +
-    panel('Por departamento', 'Volumes do período e situação atual das filas.',
-      table(['Departamento', 'Recebidos', 'Em atendimento', 'Na fila', 'Encerrados'], rows, 'Nenhum departamento disponível neste período.'));
+      </details>`, legend)}
+    ${panel('Por departamento', 'Volume no período e fila atual.',
+      units ? `<ul class="admin-report-units">${units}</ul>`
+        : emptyState('building', 'Nenhum departamento disponível'), '', 'units')}</div>`;
 }
 
 function whatsapp(state) {
   const { configured, connected } = state.whatsapp ?? {};
   const status = connected ? 'Recebimento validado' : configured ? 'Aguardando primeiro evento' : 'Aguardando configuração';
-  return adminHeader('WhatsApp Business', 'Centralize as conversas do hospital em um número oficial do WhatsApp.',
+  return adminHeader('WhatsApp Business', 'Canal oficial de atendimento do hospital',
     modalButton('Opções de conexão', 'link', 'whatsapp-setup', '', true)) +
     `<div class="admin-settings">
       ${panel('Canal principal', 'WhatsApp Business Platform · Meta', `<div class="admin-form">
@@ -474,7 +466,7 @@ function settings(state) {
     </section>
     <div class="admin-rule-actions"><button type="submit" class="btn btn-primary">${icon('check', 16)} Salvar preferências</button></div>
   </form>`;
-  return adminHeader('Configurações', 'Defina o limite de conversas por atendente e a meta de tempo de primeira resposta.',
+  return adminHeader('Configurações', 'Distribuição de conversas e meta de primeira resposta',
     `<button class="btn btn-secondary" type="button" data-page="audit">${icon('audit', 16)} Ver auditoria</button>`) +
     `<div class="admin-settings">
       ${panel('Regras de atendimento', 'Aplicadas ao distribuir novas conversas da fila.', fields)}
@@ -515,9 +507,11 @@ function audit(state, { filters }) {
   const contents = groups ? `<div class="admin-audit-timeline">${groups}</div>`
     : state.audit.length ? filteredEmpty('audit', 'Nenhum evento encontrado')
       : emptyState('audit', 'Nenhum evento registrado', 'O histórico será preenchido conforme a equipe usa a central.');
-  return adminHeader('Auditoria', 'Consulte o histórico de alterações administrativas e ações da equipe.') +
-    panel('Histórico da central', 'Eventos de acesso, distribuição e encerramento.',
-      filterToolbar(controls, count) + filterResults(count, contents), '', 'records');
+  return adminHeader('Auditoria', 'Histórico de acessos e ações da equipe') +
+    `<div class="admin-audit-layout">
+      <aside class="admin-audit-controls">${filterToolbar(controls, count)}</aside>
+      <section class="admin-register" aria-label="Eventos registrados">${filterResults(count, contents)}</section>
+    </div>`;
 }
 
 const adminPages = {
@@ -539,9 +533,7 @@ export function renderAdmin(page, state, { reportDays = 7, filters = {} } = {}) 
   const [permission, render] = route;
   const content = can(state, permission) ? render(state, { reportDays, filters })
     : adminHeader('Acesso restrito', 'Este perfil não tem acesso a esta área.');
-  return `<div class="lente-admin lente-admin-${esc(page)}">
-    <span class="admin-route-icon">${icon(adminGlyphs[page], 20)}</span>${content}
-  </div>`;
+  return `<div class="lente-admin lente-admin-${esc(page)}">${content}</div>`;
 }
 
 function modal(title, description, content) {

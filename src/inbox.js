@@ -1,8 +1,8 @@
 
 import { currentUser, getVisibleConversations, can } from './operations.js';
-import { icon, icon3d, esc, avatar, badge, selectOptions, pageHead, fmtDate, fmtTime, wizardForm } from './ui.js';
+import { icon, esc, avatar, selectOptions, fmtDate, fmtTime, wizardForm } from './ui.js';
 
-const statuses = { active: ['Em atendimento', 'blue'], queued: ['Na fila', 'amber'], closed: ['Encerrado', 'gray'] };
+const statuses = { active: 'Em atendimento', queued: 'Na fila', closed: 'Encerrado' };
 const tabs = [['all', 'Todos'], ['queued', 'Fila'], ['active', 'Em curso'], ['closed', 'Encerrados']];
 const deliveryLabels = {
   pending: ['clock', 'Na fila de envio'],
@@ -21,7 +21,6 @@ const compactDate = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Pa
 const count = new Intl.NumberFormat('pt-BR');
 const conversationCount = (total) => `${count.format(total)} ${total === 1 ? 'conversa' : 'conversas'}`;
 
-const statusBadge = (status) => badge(...(statuses[status] ?? ['—', 'gray']));
 const latestMessage = (conversation) => conversation.messages?.at(-1);
 const latestText = (conversation) => latestMessage(conversation)?.text ?? 'Novo atendimento';
 const latestAt = (conversation) => latestMessage(conversation)?.at ?? conversation.createdAt;
@@ -46,12 +45,12 @@ function entryTime(value, today) {
 
 function listItem(conversation, selected, department, tab, today) {
   const at = tab === 'queued' ? conversation.queuedAt ?? conversation.createdAt : latestAt(conversation);
-  const status = statuses[conversation.status]?.[0] ?? '';
+  const status = statuses[conversation.status] ?? '';
   return `<li>
     <button type="button" class="conversation-item${conversation.id === selected?.id ? ' selected' : ''}"
       data-action="conversation" data-id="${esc(conversation.id)}" data-status="${esc(conversation.status)}"
       aria-pressed="${conversation.id === selected?.id}">
-      <span class="inbox-contact-avatar">${avatar(conversation.name, 38)}</span>
+      <span class="inbox-contact-avatar">${avatar(conversation.name, 31)}</span>
       <span class="conversation-line">
         <span class="inbox-contact-top">
           <strong>${esc(conversation.name)}</strong>
@@ -78,7 +77,9 @@ function inboxList({ actor, state, view, matches, scoped, tab, selected, departm
   return `<aside class="inbox-list" aria-labelledby="inbox-conversations-title">
     <div class="inbox-list-head">
       <h2 id="inbox-conversations-title">Conversas</h2>
-      <span class="count-pill" aria-label="${conversationCount(matches.length)}">${count.format(matches.length)}</span>
+      <span class="inbox-results-count" role="status">
+        <span aria-hidden="true">${count.format(matches.length)}</span><span class="sr-only">${conversationCount(matches.length)}</span>
+      </span>
     </div>
     <div class="inbox-filters">
       <label class="search-box">${icon('search', 17)}<input data-action="inbox-search" aria-label="Buscar conversa" type="search"
@@ -134,7 +135,7 @@ function replyNotice({ conversation, canOperate, whatsapp, atCapacity, mayClaim 
   if (conversation.status === 'queued') {
     if (atCapacity) return ['clock', 'Seu limite de atendimentos simultâneos foi atingido.'];
     if (mayClaim) return ['clock', 'Assuma o atendimento para começar a responder.'];
-    return ['clock', 'A conversa está na fila do departamento.'];
+    return ['clock', 'A equipe do departamento pode assumir esta conversa.'];
   }
   if (canOperate && whatsapp) return ['timer', 'A janela de 24 horas fechou. Você poderá responder quando o contato enviar outra mensagem.'];
   return ['lock', 'O atendente responsável pode responder.'];
@@ -155,7 +156,7 @@ function inboxConversation({ state, actor, selected, visible, departmentName, to
   return `<article class="conversation-view" aria-labelledby="inbox-contact-title">
     <header class="conversation-head">
       <button type="button" class="icon-button inbox-back" data-action="inbox-back" aria-label="Voltar à lista de conversas">${icon('arrow-left', 19)}</button>
-      ${avatar(selected.name, 40)}
+      ${avatar(selected.name, 36)}
       <div class="conversation-title">
         <h2 id="inbox-contact-title" tabindex="-1">${esc(selected.name)}</h2>
         ${selected.phone || whatsapp ? `<span class="inbox-contact-channel">
@@ -165,18 +166,18 @@ function inboxConversation({ state, actor, selected, visible, departmentName, to
       <div class="conversation-actions">
         ${canOperate ? `<button type="button" class="btn btn-secondary" data-action="modal" data-modal="transfer"
           aria-label="Transferir atendimento" title="Transferir atendimento" data-id="${esc(selected.id)}">${icon('transfer', 17)}<span>Transferir</span></button>
-        <button type="button" class="btn btn-primary" data-action="modal" data-modal="close"
+        <button type="button" class="btn btn-secondary" data-action="modal" data-modal="close"
           aria-label="Encerrar atendimento" title="Encerrar atendimento" data-id="${esc(selected.id)}">${icon('check', 17)}<span>Encerrar</span></button>` : ''}
         ${mayClaim ? `<button type="button" class="btn btn-primary" data-action="claim" data-id="${esc(selected.id)}">${icon('user-round-check', 17)} Assumir</button>` : ''}
       </div>
     </header>
     <div class="conversation-context">
-      ${statusBadge(selected.status)}
+      <span class="inbox-context-status" data-status="${esc(selected.status)}"><i></i>${esc(statuses[selected.status] ?? '—')}</span>
       <span>${icon('building', 14)}${esc(departmentName(selected.departmentId))}</span>
       ${owner ? `<span>${icon('headset', 14)}${esc(owner.name)}</span>` : ''}
     </div>
     <div class="chat-history" id="chat-history" role="log" aria-label="Histórico da conversa" tabindex="0">
-      ${chatMessages(selected, today, yesterday)}
+      ${selected.messages?.length ? chatMessages(selected, today, yesterday) : '<p class="chat-history-empty">Ainda não há mensagens nesta conversa.</p>'}
       ${selected.status === 'closed' ? `<p class="chat-notice chat-event">${icon('check-circle', 15)}
         <span>${esc(reason?.name ?? 'Encerrado')}${selected.notes ? ' · ' + esc(selected.notes) : ''}</span></p>` : ''}
     </div>
@@ -206,19 +207,18 @@ export function renderInbox(state, view) {
   const today = dayKey.format(now);
   const yesterday = dayKey.format(now - day);
   const actions = state.mode !== 'production' && can(state, 'simulate')
-    ? `<button type="button" class="btn btn-primary" data-action="modal" data-modal="simulate">${icon('plus', 18)} Simular atendimento</button>` : '';
-  const description = actor?.role === 'agent'
-    ? 'Responda aos seus contatos e acompanhe a fila dos seus departamentos.'
-    : 'Acompanhe as filas e converse com os contatos do hospital.';
+    ? `<button type="button" class="btn btn-secondary" data-action="modal" data-modal="simulate">${icon('plus', 15)} Simular atendimento</button>` : '';
   return `<div class="lente-inbox-page">
-    ${pageHead('OPERAÇÃO', 'Caixa de entrada', description, actions)}
+    <header class="page-head inbox-page-head">
+      <h1>Caixa de entrada</h1>
+      ${actions ? `<div class="page-actions">${actions}</div>` : ''}
+    </header>
     <section class="inbox-layout panel${view.selected && selected ? ' inbox-mobile-open' : ''}" aria-label="Conversas e atendimento">
       ${inboxList({ actor, state, view, matches, scoped, tab, selected, departmentName, today })}
       ${selected ? inboxConversation({ state, actor, selected, visible, departmentName, today, yesterday })
         : `<article class="inbox-empty empty-state">
-          ${icon3d('message', 75, 'message-square')}
+          ${icon('message-square', 26)}
           <h2>${matches.length ? 'Selecione uma conversa' : 'Sem conversas para exibir'}</h2>
-          <p>${matches.length ? 'Escolha um contato da lista para ver o histórico e as ações do atendimento.' : 'A lista mostra as conversas disponíveis para os filtros selecionados.'}</p>
         </article>`}
     </section>
   </div>`;

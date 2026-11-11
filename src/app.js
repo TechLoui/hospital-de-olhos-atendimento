@@ -45,7 +45,7 @@ function applyTheme() {
   const dark = themePreference === 'dark' || (themePreference === 'system' && systemTheme.matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.documentElement.dataset.themePreference = themePreference;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#111b27' : '#f2f5f8');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#172129' : '#f4f4f0');
   const trigger = root.querySelector('.theme-toggle');
   if (trigger) {
     const label = `Tema atual: ${themeLabel[themePreference]}. Alterar tema`;
@@ -113,11 +113,12 @@ function clearAdminSession() {
   leadDrafts.clear();
 }
 const groups = [
-  ['OPERAÇÃO', [['dashboard','Visão geral','dashboard'],['inbox','Caixa de entrada','inbox-tray'],['leads','Leads','funnel','viewLeads'],['reports','Relatórios','pie-chart','viewReports']]],
-  ['GESTÃO', [['team','Equipe e usuários','users','manageUsers'],['roles','Perfis e permissões','shield','manageUsers'],['departments','Departamentos','building','manageDepartments'],['flow','Pré-atendimento','flow','manageFlow'],['categories','Motivos de encerramento','list-checks','manageCategories']]],
-  ['CONFIGURAÇÕES', [['whatsapp','WhatsApp','whatsapp','manageSettings'],['settings','Preferências','sliders','manageSettings'],['audit','Auditoria','timeline','viewAudit']]]
+  ['Atendimento', [['dashboard','Visão geral','dashboard'],['inbox','Caixa de entrada','inbox-tray'],['leads','Leads','funnel','viewLeads'],['reports','Relatórios','pie-chart','viewReports']]],
+  ['Administração', [['team','Equipe e usuários','users','manageUsers'],['roles','Perfis e permissões','shield','manageUsers'],['departments','Departamentos','building','manageDepartments'],['flow','Pré-atendimento','flow','manageFlow'],['categories','Motivos de encerramento','list-checks','manageCategories']]],
+  ['Configurações', [['whatsapp','WhatsApp','whatsapp','manageSettings'],['settings','Preferências','sliders','manageSettings'],['audit','Auditoria','timeline','viewAudit']]]
 ];
 const roleText = {admin:'Administração',supervisor:'Supervisão',agent:'Atendimento'};
+const presenceText = {available:'Disponível',away:'Em pausa',offline:'Offline'};
 const activePage = () => groups.flatMap(([,items]) => items).find(([key]) => key === view.page);
 function allowed(page) {
   const item = groups.flatMap(([,items]) => items).find(([key]) => key === page);
@@ -195,18 +196,21 @@ document.addEventListener('keydown', event => {
 function sidebar(actor,queued) {
   const channelStatus = state.whatsapp?.connected === true ? 'Conectado'
     : state.whatsapp?.configured === true ? 'Configurado' : 'Não conectado';
+  const profileLabel = actor.role === 'agent'
+    ? `<small data-presence="${esc(actor.status)}"><i aria-hidden="true"></i>${esc(presenceText[actor.status] ?? 'Offline')}</small>`
+    : `<small>${roleText[actor.role]}</small>`;
   return `<aside class="sidebar" id="sidebar" aria-label="Menu principal">
     <button class="brand" data-page="dashboard" aria-label="Hospital de Olhos de Rio Verde: visão geral">
       <span class="brand-icon"><img src="/brand/mark-3d.svg" width="37" height="37" alt=""></span>
-      <span><strong>Hospital de Olhos</strong><small>RIO VERDE</small></span>
+      <span><strong>Hospital de Olhos</strong><small>Rio Verde</small></span>
     </button>
-    <nav class="side-nav">${groups.map(([label,items]) => {
+    <nav class="side-nav" aria-label="Seções do painel">${groups.map(([label,items]) => {
       const menu = items.filter(item => !item[3] || can(state,item[3]));
       return menu.length ? `<div class="nav-group"><p>${label}</p>${menu.map(([id,name,symbol]) => `<button class="nav-item ${view.page === id ? 'is-active' : ''}" data-page="${id}" ${view.page === id ? 'aria-current="page"' : ''}>${icon(symbol,18)}<span>${name}</span>${id === 'inbox' && queued ? `<small>${queued}</small>` : ''}</button>`).join('')}</div>` : '';
     }).join('')}</nav>
     <div class="sidebar-foot">
       ${can(state,'manageSettings') ? `<button class="channel-card" data-page="whatsapp"><span class="channel-icon">${icon('whatsapp',19)}</span><span><strong>WhatsApp Business</strong><small class="${state.whatsapp?.connected ? 'channel-connected' : ''}"><i></i> ${channelStatus}</small></span>${icon('chevron',14)}</button>` : ''}
-      <button class="side-profile" data-action="modal" data-modal="profile">${avatar(actor.name,35,actor.avatarUrl)}<span><strong>${esc(actor.name)}</strong><small>${roleText[actor.role]}</small></span>${icon('chevron-down',15)}</button>
+      <button class="side-profile" data-action="modal" data-modal="profile">${avatar(actor.name,35,actor.avatarUrl)}<span><strong>${esc(actor.name)}</strong>${profileLabel}</span>${icon('chevron-down',15)}</button>
     </div>
   </aside>`;
 }
@@ -331,7 +335,7 @@ function render(preserveSearch = false) {
         </div>
       </header>
       <main id="main" tabindex="-1" class="main-content">${page}</main>
-      <footer class="workspace-footer"><span class="workspace-signature"><img src="/brand/symbol.svg" width="16" height="16" alt=""> Hospital de Olhos de Rio Verde</span><span>Central de Atendimento</span></footer>
+      <footer class="workspace-footer"><span class="workspace-signature">Hospital de Olhos de Rio Verde</span><span class="workspace-timezone">${icon('clock', 14)} Horário de Brasília</span></footer>
     </div>
   </div>`;
   const chat = document.querySelector('#chat-history');

@@ -302,12 +302,12 @@ html[data-theme="dark"] .badge-gray { background: #273846; color: #c8d7e1; }
 html[data-theme="dark"] .badge-purple { background: #382e4b; color: #e2d4f8; }
 
 @media (prefers-reduced-motion: no-preference) {
-  html.reveal-ready .reveal { opacity: 0; translate: 0 12px; }
+  html.reveal-ready .reveal { opacity: 0; translate: 0 3px; }
   html.reveal-ready .reveal.is-visible,
   html.reveal-ready .reveal:focus-within {
     opacity: 1;
     translate: 0 0;
-    transition: opacity .46s ease, translate .46s cubic-bezier(.2,.75,.25,1);
+    transition: opacity .22s ease, translate .22s ease;
   }
 }
 

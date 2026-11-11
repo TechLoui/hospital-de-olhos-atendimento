@@ -107,8 +107,21 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   const webhook = createWebhook(store, outbox, provider);
   const port = Number(process.env.HOSPITAL_EMULATOR_TEST_PORT ?? 4189);
   const origin = `http://127.0.0.1:${port}`;
+  let race;
+  const httpStore = {
+    ...store,
+    async act(actorId, action, options) {
+      const competing = race;
+      if (competing?.type === action.type && competing.expected.get(actorId) === action.id) {
+        competing.arrivals.add(actorId);
+        if (competing.arrivals.size === competing.expected.size) competing.release();
+        await competing.gate;
+      }
+      return store.act(actorId, action, options);
+    },
+  };
   const server = createHospitalServer({
-    store, accounts, webhook, appOrigin: origin,
+    store: httpStore, accounts, webhook, appOrigin: origin,
     staticDirectory: fileURLToPath(new URL('../dist/', import.meta.url)),
   });
   server.listen(port, '127.0.0.1');
@@ -126,16 +139,34 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
       method: body === undefined ? 'GET' : 'POST',
       headers: { Origin: origin, ...(cookie && { Cookie: cookie }), ...(body !== undefined && { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
     });
     const payload = await response.json();
-    assert.equal(response.status, status, `${path}: ${JSON.stringify(payload)}`);
+    const expected = Array.isArray(status) ? status : [status];
+    assert.ok(expected.includes(response.status), `${path}: expected ${expected.join(' or ')}, got ${response.status}: ${JSON.stringify(payload)}`);
     return {
       ...payload,
+      httpStatus: response.status,
       cookie: response.headers.get('set-cookie')?.split(';')[0],
       setCookie: response.headers.get('set-cookie'),
     };
   }
   const action = (cookie, body, status) => request('/api/actions', { cookie, body, status });
+  async function concurrentActions(type, attempts, fields, expectedStatus) {
+    const { promise: gate, resolve: release } = Promise.withResolvers();
+    const arrivals = new Set();
+    const expected = new Map(attempts.map(([agent, id]) => [agent.id, id]));
+    race = { type, expected, arrivals, gate, release };
+    try {
+      const results = await Promise.all(attempts.map(([agent, id]) =>
+        action(agent.cookie, { type, id, ...fields }, expectedStatus)));
+      assert.deepEqual(arrivals, new Set(expected.keys()), 'Both authenticated requests must reach the store before either proceeds.');
+      return results;
+    } finally {
+      race = undefined;
+      release();
+    }
+  }
   const adminLogin = await request('/api/login', { body: { email: adminEmail, password: testPassword } });
   const adminCookie = adminLogin.cookie;
   const run = String(Date.now());
@@ -170,12 +201,18 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   }
   const first = await operator('primeiro');
   const second = await operator('segundo');
+  assert.notEqual(first.id, second.id);
+  assert.notEqual(first.cookie, second.cookie);
   await action(first.cookie, { type: 'setPresence', status: 'available' });
   await action(first.cookie, { type: 'saveSettings', settings: { routing: 'least_load', capacity: 2, slaMinutes: 10 } }, 403);
 
-  const [adminStream, agentStream] = await Promise.all([watchState(origin, adminCookie), watchState(origin, first.cookie)]);
-  watchers.push(adminStream, agentStream);
-  const [adminBefore, agentBefore] = await Promise.all([adminStream.find(() => true), agentStream.find(() => true)]);
+  const [adminStream, agentStream, secondStream] = await Promise.all([
+    watchState(origin, adminCookie), watchState(origin, first.cookie), watchState(origin, second.cookie),
+  ]);
+  watchers.push(adminStream, agentStream, secondStream);
+  const [adminBefore, agentBefore, secondBefore] = await Promise.all(watchers.map(stream => stream.find(() => true)));
+  assert.equal(agentBefore.currentUserId, first.id);
+  assert.equal(secondBefore.currentUserId, second.id);
   assert.equal(agentBefore.conversations.filter((item) => item.departmentId === departmentId).length, 0);
 
   const phoneOne = '5564' + run.slice(-9);
@@ -211,6 +248,9 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   const waiting = selected(agentAfter).find((item) => item.status === 'queued');
   assert.equal(firstTicket.agentId, first.id);
   assert.ok(waiting, 'O segundo contato espera enquanto o atendente único está no limite.');
+  const queuedForSecond = await secondStream.find((state) => state.revision > secondBefore.revision
+    && selected(state).some((item) => item.id === waiting.id && item.status === 'queued'));
+  assert.deepEqual(selected(queuedForSecond).map(({ id }) => id), [waiting.id]);
   await action(second.cookie, { type: 'setPresence', status: 'available' });
   const assigned = await adminStream.find((state) => selected(state).some((item) => item.id === waiting.id && item.agentId === second.id));
   assert.equal(selected(assigned).filter((item) => item.status === 'active').length, 2);
@@ -227,6 +267,73 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   }]));
   const delivered = await request('/api/conversations/' + firstTicket.id, { cookie: first.cookie });
   assert.equal(delivered.conversation.messages.at(-1).deliveryStatus, 'delivered');
+
+  const meta = db.doc('hospitalOperations/main');
+  const conversations = meta.collection('conversations');
+  async function assertSingleAssignment(id, agentId) {
+    const ref = conversations.doc(id);
+    const [summary, messages] = await Promise.all([ref.get(), ref.collection('messages').where('from', '==', 'system').get()]);
+    assert.equal(summary.data().status, 'active');
+    assert.equal(summary.data().agentId, agentId);
+    const assignments = messages.docs.map(doc => doc.data()).filter(message => message.text.startsWith('Atendimento atribuído a '));
+    assert.equal(assignments.length, 1);
+  }
+  const phoneThree = '5562' + run.slice(-9);
+  await send(webhookBody(choice(phoneThree, 3), 'Contato aguardando dois atendentes'));
+  const waitingForEither = (state) => selected(state).find((item) => item.phone === phoneThree && item.status === 'queued');
+  const [queuedFirst, queuedSecond] = await Promise.all([agentStream.find(waitingForEither), secondStream.find(waitingForEither)]);
+  const automatic = waitingForEither(queuedFirst);
+  assert.equal(waitingForEither(queuedSecond).id, automatic.id);
+  const closed = await concurrentActions('close', [[first, firstTicket.id], [second, waiting.id]], { categoryId: 'resolvido' });
+  const closeRevision = Math.max(...closed.map(({ state }) => state.revision));
+  const [autoFirst, autoSecond] = await Promise.all([agentStream, secondStream].map(stream =>
+    stream.find(state => state.revision >= closeRevision)));
+  const owners = [autoFirst, autoSecond].flatMap(state => selected(state).filter(item => item.id === automatic.id));
+  assert.equal(owners.length, 1, 'Only one attendant session may retain the case once it leaves the queue.');
+  assert.equal(owners[0].status, 'active');
+  await assertSingleAssignment(automatic.id, owners[0].agentId);
+  const automaticWinner = [first, second].find(agent => agent.id === owners[0].agentId);
+  await action(automaticWinner.cookie, { type: 'close', id: automatic.id, categoryId: 'resolvido' });
+
+  // Regular inbound messages assign immediately when attendants are free. Seed one
+  // waiting case in the isolated test database to exercise simultaneous manual claims.
+  const manualId = `qa-claim-${run}`;
+  const manualRef = conversations.doc(manualId);
+  const at = new Date().toISOString();
+  const manualPhone = '5561' + run.slice(-9);
+  const incoming = { id: '1', sequence: 1, from: 'patient', text: 'Teste da disputa pela fila.', at };
+  const manualRevision = await db.runTransaction(async (transaction) => {
+    const { revision } = (await transaction.get(meta)).data();
+    transaction.create(manualRef, {
+      id: manualId, name: 'Contato da disputa manual', phone: manualPhone, recipient: manualPhone, channel: 'whatsapp',
+      departmentId, agentId: null, status: 'queued', createdAt: at, queuedAt: at, assignedAt: null,
+      firstResponseAt: null, closedAt: null, categoryId: null, notes: '', lastInboundAt: at,
+      messageCount: 1, lastMessage: incoming,
+    });
+    transaction.create(manualRef.collection('messages').doc(incoming.id), incoming);
+    transaction.update(meta, { revision: revision + 1 });
+    return revision + 1;
+  });
+  const beforeClaim = await Promise.all([agentStream, secondStream].map(stream =>
+    stream.find(state => state.revision >= manualRevision && state.conversations.some(item => item.id === manualId && item.status === 'queued'))));
+  for (const snapshot of beforeClaim) {
+    assert.equal(snapshot.users.find(user => user.id === snapshot.currentUserId).status, 'available');
+    assert.equal(selected(snapshot).filter(item => item.status === 'active').length, 0);
+  }
+  const claims = await concurrentActions('claim', [[first, manualId], [second, manualId]], {}, [200, 404]);
+  assert.deepEqual(claims.map(({ httpStatus }) => httpStatus).sort(), [200, 404]);
+  const winner = [first, second][claims.findIndex(({ httpStatus }) => httpStatus === 200)];
+  const loser = [first, second].find(agent => agent.id !== winner.id);
+  const afterClaim = await Promise.all([agentStream, secondStream].map(stream =>
+    stream.find(state => state.revision > manualRevision)));
+  const winnerView = afterClaim.find(state => state.currentUserId === winner.id);
+  const loserView = afterClaim.find(state => state.currentUserId === loser.id);
+  assert.equal(winnerView.revision, manualRevision + 1);
+  assert.equal(loserView.revision, winnerView.revision);
+  assert.equal(winnerView.conversations.find(item => item.id === manualId)?.agentId, winner.id);
+  assert.equal(loserView.conversations.some(item => item.id === manualId), false);
+  await request('/api/conversations/' + manualId, { cookie: loser.cookie, status: 404 });
+  await assertSingleAssignment(manualId, winner.id);
 
   const picture = jpeg();
   const avatar = await request('/api/profile/photo', { cookie: first.cookie, body: { data: picture.toString('base64') } });
