@@ -65,13 +65,43 @@ export const productionClient = {
 export function watchProductionState({ onState, onOpen, onError, onSessionEnded }) {
   if (typeof EventSource !== 'function') return null;
   const stream = new EventSource('/api/events');
+  const close = stream.close.bind(stream);
+  let heartbeatTimer;
+  let heartbeatBusy = false;
+  let stopped = false;
+  const stopHeartbeat = () => clearInterval(heartbeatTimer);
+  async function heartbeat() {
+    if (stopped || heartbeatBusy || stream.readyState !== EventSource.OPEN) return;
+    heartbeatBusy = true;
+    try {
+      await request('presence/heartbeat', {});
+    } catch (error) {
+      if (stopped) return;
+      if ([401, 403].includes(error.status)) {
+        stopHeartbeat();
+        onSessionEnded();
+      } else onError();
+    } finally {
+      heartbeatBusy = false;
+    }
+  }
+  stream.close = () => {
+    stopped = true;
+    stopHeartbeat();
+    close();
+  };
   stream.addEventListener('state', (event) => {
     let data;
     try { data = JSON.parse(event.data); } catch { onError(); return; }
     if (data?.state) onState(data.state);
   });
-  stream.addEventListener('open', onOpen);
-  stream.addEventListener('error', onError);
-  stream.addEventListener('session-ended', onSessionEnded);
+  stream.addEventListener('open', () => {
+    stopHeartbeat();
+    if (stopped) return;
+    heartbeatTimer = setInterval(heartbeat, 45_000);
+    onOpen();
+  });
+  stream.addEventListener('error', () => { stopHeartbeat(); onError(); });
+  stream.addEventListener('session-ended', () => { stopHeartbeat(); onSessionEnded(); });
   return stream;
 }

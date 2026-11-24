@@ -49,6 +49,9 @@ function firestoreFixture() {
         if (operator === 'in') return value.includes(doc[field]);
         if (operator === '==') return doc[field] === value;
         if (operator === '>=') return doc[field] >= value;
+        if (operator === '>') return doc[field] > value;
+        if (operator === '<=') return doc[field] <= value;
+        if (operator === '<') return doc[field] < value;
         throw new Error(`Unexpected query operator: ${operator}`);
       }));
     if (target.sort) {
@@ -107,6 +110,119 @@ function inbound(id, options = {}) {
     recipient: '5564900000000', phone: '5564900000000', text: 'Olá', ...options,
   };
 }
+
+async function presenceFixture() {
+  const db = firestoreFixture();
+  let now = Date.now();
+  const options = { now: () => now, presenceMs: 120_000, renewAfterMs: 60_000 };
+  const store = createStore(db, options);
+  const peer = createStore(db, options);
+  await store.init(bootstrap);
+  const agent = {
+    id: 'presence-agent', name: 'Atendente com sessão', email: 'presence@example.test',
+    role: 'agent', status: 'available', departmentIds: ['exames'], capacity: 3,
+  };
+  await store.act(bootstrap.id, { type: 'saveUser', user: agent }, { allowCreateWithId: true });
+  await store.setPasswordChanged(agent.id);
+  let serial = 0;
+  return {
+    db, store, peer, agent,
+    advance(milliseconds) { now += milliseconds; },
+    async session(id, lifetime = 8 * 3_600_000, target = store) {
+      await target.registerSession(agent.id, id, new Date(now + lifetime).toISOString());
+      return id;
+    },
+    async receive(target = store) {
+      const number = ++serial;
+      const phone = '556490000' + String(number).padStart(4, '0');
+      await target.act('system', inbound('wamid.presence-' + number, {
+        recipient: phone, phone, optionId: 'menu-exames', externalAt: new Date(now).toISOString(),
+      }));
+      return (await target.read(bootstrap.id)).conversations.find(item => item.phone === phone);
+    },
+  };
+}
+
+test('available preference alone cannot receive automatic assignments and logout revokes routing eligibility without moving an active ticket', async () => {
+  const { store, agent, session, receive } = await presenceFixture();
+  const first = await receive();
+  assert.equal(first.status, 'queued');
+  assert.equal(first.agentId, null);
+  const sid = await session('a'.repeat(64));
+  assert.equal((await store.read(bootstrap.id)).conversations[0].status, 'queued', 'Registering a login alone does not prove a live connection.');
+  await store.renewPresence(agent.id, sid);
+  const assigned = await store.readConversation(bootstrap.id, first.id);
+  assert.equal(assigned.agentId, agent.id);
+  assert.equal(assigned.status, 'active');
+
+  await store.endSession(sid);
+  assert.equal(await store.getSession(sid), undefined);
+  assert.equal((await store.getUser(agent.id)).status, 'available', 'Availability remains the user preference.');
+  await assert.rejects(store.renewPresence(agent.id, sid), error => error.status === 401);
+  await assert.rejects(store.read(agent.id, { sessionId: sid }), error => error.status === 401);
+  await assert.rejects(store.act(agent.id, { type: 'setPresence', status: 'available' }, { sessionId: sid }), error => error.status === 401);
+  const second = await receive();
+  assert.equal(second.status, 'queued');
+  assert.equal(second.agentId, null);
+  assert.deepEqual(await store.readConversation(bootstrap.id, first.id), assigned, 'Logout must not silently transfer an already active attendance.');
+});
+
+test('another live session on a different service instance keeps an attendant eligible after one logout', async () => {
+  const { store, peer, agent, session, receive } = await presenceFixture();
+  const firstSession = await session('b'.repeat(64));
+  const secondSession = await session('c'.repeat(64), 8 * 3_600_000, peer);
+  await Promise.all([
+    store.renewPresence(agent.id, firstSession), peer.renewPresence(agent.id, secondSession),
+  ]);
+  await store.endSession(firstSession);
+  assert.ok(await peer.getSession(secondSession));
+  assert.equal((await peer.read(agent.id, { sessionId: secondSession })).currentUserId, agent.id);
+  const first = await receive(peer);
+  assert.equal(first.status, 'active');
+  assert.equal(first.agentId, agent.id);
+  await peer.endSession(secondSession);
+  const waiting = await receive(store);
+  assert.equal(waiting.status, 'queued');
+  assert.equal((await store.readConversation(bootstrap.id, first.id)).agentId, agent.id);
+});
+
+test('network-loss expiry excludes an absent attendant and valid presence returning dispatches only waiting tickets', async () => {
+  const { store, peer, agent, session, receive, advance } = await presenceFixture();
+  const sid = await session('d'.repeat(64));
+  await store.renewPresence(agent.id, sid);
+  const first = await receive();
+  const original = await store.readConversation(bootstrap.id, first.id);
+  assert.equal(original.agentId, agent.id);
+  const revisionBeforeRenew = (await store.read(bootstrap.id)).revision;
+  advance(60_001);
+  await peer.renewPresence(agent.id, sid);
+  assert.equal((await store.read(bootstrap.id)).revision, revisionBeforeRenew, 'Routine keepalive cannot force every dashboard to reload.');
+  advance(120_001);
+  const waiting = await receive(peer);
+  assert.equal(waiting.status, 'queued');
+  assert.equal(waiting.agentId, null);
+  assert.deepEqual(await store.readConversation(bootstrap.id, first.id), original);
+
+  await store.renewPresence(agent.id, sid);
+  const resumed = await peer.readConversation(bootstrap.id, waiting.id);
+  assert.equal(resumed.status, 'active');
+  assert.equal(resumed.agentId, agent.id);
+  assert.equal(resumed.messages.filter(message => message.text.startsWith('Atendimento atribuído a ')).length, 1);
+  assert.deepEqual(await store.readConversation(bootstrap.id, first.id), original, 'Returning presence must preserve the active ticket owner and history.');
+});
+
+test('presence cannot outlive its authenticated session or be renewed for another account', async () => {
+  const { store, agent, session, receive, advance } = await presenceFixture();
+  const sid = await session('e'.repeat(64), 30_000);
+  await assert.rejects(store.renewPresence(bootstrap.id, sid), error => error.status === 401);
+  await store.renewPresence(agent.id, sid);
+  advance(30_001);
+  const waiting = await receive();
+  assert.equal(waiting.status, 'queued');
+  assert.equal(waiting.agentId, null);
+  await assert.rejects(store.renewPresence(agent.id, sid), error => error.status === 401);
+  await assert.rejects(store.read(agent.id, { sessionId: sid }), error => error.status === 401);
+});
 
 test('initializes a clean workspace and forces provisioned users to change the initial password', async () => {
   const db = firestoreFixture();

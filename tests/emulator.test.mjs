@@ -90,7 +90,9 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
     await outbox?.stop();
     await Promise.all([deleteApp(auth.app), deleteApp(firestoreApp)]);
   });
-  const store = createStore(db);
+  let presenceClockOffset = 0;
+  const storeOptions = { now: () => Date.now() + presenceClockOffset };
+  const store = createStore(db, storeOptions);
   let admin;
   try {
     admin = await auth.getUserByEmail(adminEmail);
@@ -161,8 +163,8 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
     await new Promise((resolve) => server.close(resolve));
   });
 
-  async function request(path, { cookie, body, status = 200 } = {}) {
-    const response = await fetch(origin + path, {
+  async function request(path, { cookie, body, status = 200, baseOrigin = origin } = {}) {
+    const response = await fetch(baseOrigin + path, {
       method: body === undefined ? 'GET' : 'POST',
       headers: { Origin: origin, ...(cookie && { Cookie: cookie }), ...(body !== undefined && { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -224,7 +226,7 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
       cookie: initial.cookie, body: { currentPassword: testPassword, newPassword: testPassword + '-changed' },
     });
     assert.equal(updated.state.mustChangePassword, false);
-    return { cookie: updated.cookie, id: updated.state.currentUserId };
+    return { cookie: updated.cookie, id: updated.state.currentUserId, email };
   }
   const first = await operator('primeiro');
   const second = await operator('segundo');
@@ -394,7 +396,65 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   assert.deepEqual(Buffer.from(await image.arrayBuffer()), picture);
   const notifications = await request('/api/notifications/read', { cookie: first.cookie, body: {} });
   assert.ok(notifications.state.notificationsReadAt);
+  await action(second.cookie, { type: 'setPresence', status: 'offline' });
+  const firstProfile = await store.getUser(first.id);
+  await action(adminCookie, { type: 'saveUser', user: { ...firstProfile, capacity: 3 } });
+  const anotherLogin = await request('/api/login', { body: { email: first.email, password: testPassword + '-changed' } });
+  assert.notEqual(anotherLogin.cookie, first.cookie, 'Separate browser logins must have distinct server sessions.');
+  const peerStore = createStore(db, storeOptions);
+  const peerServer = createHospitalServer({
+    store: peerStore, accounts: createAccounts(auth, peerStore), appOrigin: origin,
+    staticDirectory: fileURLToPath(new URL('../dist/', import.meta.url)),
+  });
+  peerServer.listen(0, '127.0.0.1');
+  await once(peerServer, 'listening');
+  context.after(async () => {
+    peerServer.stopStreams();
+    peerServer.closeAllConnections();
+    await new Promise(resolve => peerServer.close(resolve));
+  });
+  const peerOrigin = `http://127.0.0.1:${peerServer.address().port}`;
+  const anotherStream = await watchState(peerOrigin, anotherLogin.cookie);
+  watchers.push(anotherStream);
+  await anotherStream.find(state => state.currentUserId === first.id);
+  const originalClaim = (await manualRef.get()).data();
   const loggedOut = await request('/api/logout', { cookie: first.cookie, body: {} });
   assert.match(loggedOut.setCookie, /Max-Age=0/i);
+  await request('/api/state', { cookie: first.cookie, status: 401 });
+  await request('/api/presence/heartbeat', { cookie: first.cookie, body: {}, status: 401 });
+  await request('/api/state', { cookie: anotherLogin.cookie, baseOrigin: peerOrigin });
+  assert.equal((await store.getUser(first.id)).status, 'available');
+  assert.deepEqual((await manualRef.get()).data(), originalClaim, 'Logging out must preserve the current ticket owner.');
+
+  const phoneFour = '5560' + run.slice(-9);
+  await send(webhookBody(choice(phoneFour, 4), 'Contato com outra sessão ativa'));
+  const withAnother = (await request('/api/state', { cookie: adminCookie })).state.conversations.find(item => item.phone === phoneFour);
+  assert.equal(withAnother.agentId, first.id, 'A valid lease from another service instance keeps the user eligible.');
+  const activeBeforeLoss = await store.readConversation(admin.uid, withAnother.id);
+  presenceClockOffset += 120_001;
+  const phoneFive = '5565' + run.slice(-9);
+  await send(webhookBody(choice(phoneFive, 5), 'Contato durante perda de rede'));
+  const afterLoss = (await request('/api/state', { cookie: adminCookie })).state.conversations.find(item => item.phone === phoneFive);
+  assert.equal(afterLoss.status, 'queued', 'An open but unconfirmed SSE cannot renew presence after network loss.');
+  assert.equal(afterLoss.agentId, null);
+  assert.deepEqual(await store.readConversation(admin.uid, withAnother.id), activeBeforeLoss);
+
+  await request('/api/presence/heartbeat', { cookie: anotherLogin.cookie, body: {}, baseOrigin: peerOrigin });
+  const resumed = await store.readConversation(admin.uid, afterLoss.id);
+  assert.equal(resumed.agentId, first.id);
+  assert.equal(resumed.status, 'active');
+  await assertSingleAssignment(afterLoss.id, first.id);
+  assert.deepEqual(await store.readConversation(admin.uid, withAnother.id), activeBeforeLoss);
+  const beforeKeepalive = (await meta.get()).data().revision;
+  presenceClockOffset += 60_001;
+  await request('/api/presence/heartbeat', { cookie: anotherLogin.cookie, body: {}, baseOrigin: peerOrigin });
+  assert.equal((await meta.get()).data().revision, beforeKeepalive, 'A regular authenticated heartbeat must not reload every dashboard.');
+  await request('/api/logout', { cookie: anotherLogin.cookie, body: {} });
+  await request('/api/state', { cookie: anotherLogin.cookie, baseOrigin: peerOrigin, status: 401 });
+  const phoneSix = '5566' + run.slice(-9);
+  await send(webhookBody(choice(phoneSix, 6), 'Contato após última sessão sair'));
+  const afterLastLogout = (await request('/api/state', { cookie: adminCookie })).state.conversations.find(item => item.phone === phoneSix);
+  assert.equal(afterLastLogout.status, 'queued');
+  assert.deepEqual((await manualRef.get()).data(), originalClaim);
   await request('/api/state', { status: 401 });
 });

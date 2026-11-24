@@ -252,6 +252,8 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
   const cookieName = secure ? '__Host-ho_session' : 'ho_local_session';
   const staticRoot = resolve(staticDirectory);
   const viewers = new Set();
+  const pendingViewers = new Map();
+  let pendingStreams = 0;
   const throttle = loginThrottle();
   let revisionUnsubscribe;
   let observedRevision;
@@ -289,7 +291,7 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
           await accounts.verify(viewer.cookie);
         }
         if (revisionListenerHealthy && viewer.revision !== undefined && viewer.revision === observedRevision) continue;
-        const state = project(await store.read(viewer.uid));
+        const state = project(await store.read(viewer.uid, { sessionId: viewer.sessionId }));
         if (Number.isSafeInteger(state.revision)) observedRevision = Math.max(observedRevision ?? 0, state.revision);
         if (!viewers.has(viewer) || state.revision === viewer.revision) continue;
         viewer.revision = state.revision;
@@ -305,10 +307,21 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
     }
   }
 
-  function stream(req, res, profile) {
-    if (viewers.size >= 150 || [...viewers].filter(viewer => viewer.uid === profile.id).length >= 6) {
+  async function stream(req, res, profile) {
+    const pending = pendingViewers.get(profile.id) ?? 0;
+    if (viewers.size + pendingStreams >= 150 || [...viewers].filter(viewer => viewer.uid === profile.id).length + pending >= 6) {
       throw new HttpError(429, 'Limite de conexões abertas. Feche uma aba e tente novamente.');
     }
+    pendingStreams++;
+    pendingViewers.set(profile.id, pending + 1);
+    try { await accounts.renewPresence?.(profile); }
+    finally {
+      pendingStreams--;
+      const remaining = pendingViewers.get(profile.id) - 1;
+      if (remaining) pendingViewers.set(profile.id, remaining);
+      else pendingViewers.delete(profile.id);
+    }
+    if (res.destroyed || res.writableEnded) return;
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-store, no-transform',
@@ -316,7 +329,7 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
     });
     res.flushHeaders();
     res.write('retry: 2000\n\n');
-    const viewer = { res, uid: profile.id, cookie: getCookie(req) };
+    const viewer = { res, uid: profile.id, sessionId: profile.sessionId, cookie: getCookie(req) };
     viewers.add(viewer);
     res.once('close', () => viewers.delete(viewer));
     void publish(viewer);
@@ -368,6 +381,7 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
     if (req.method === 'GET' && pathname === '/api/config') return sendJson(res, 200, { mode: 'production' });
     if (req.method === 'POST' && pathname === '/api/logout') {
       const cookie = getCookie(req);
+      await accounts.logout?.(cookie);
       for (const viewer of viewers) if (viewer.cookie === cookie) closeViewer(viewer);
       setCookie(res, '', 0);
       return sendJson(res, 200, { ok: true });
@@ -375,8 +389,8 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
     if (req.method === 'POST' && pathname === '/api/login') {
       const input = await jsonBody(req);
       throttle(`login:${normalizeEmail(input.email).slice(0, 254)}`, 15);
-      const { uid, cookie } = await accounts.login(input);
-      const state = project(await store.read(uid));
+      const { uid, cookie, sessionId } = await accounts.login(input);
+      const state = project(await store.read(uid, { sessionId }));
       setCookie(res, cookie, sessionMs / 1000);
       return sendJson(res, 200, { state });
     }
@@ -386,14 +400,19 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
       await accounts.resetPassword(email);
       return sendJson(res, 200, { ok: true });
     }
+    if (req.method === 'POST' && pathname === '/api/presence/heartbeat') {
+      await jsonBody(req);
+      await accounts.heartbeat(getCookie(req));
+      return sendJson(res, 200, { ok: true });
+    }
     const profile = await accounts.verify(getCookie(req));
-    if (req.method === 'GET' && pathname === '/api/state') return sendJson(res, 200, { state: project(await store.read(profile.id)) });
+    if (req.method === 'GET' && pathname === '/api/state') return sendJson(res, 200, { state: project(await store.read(profile.id, { sessionId: profile.sessionId })) });
     if (req.method === 'GET' && pathname === '/api/events') return stream(req, res, profile);
     if (req.method === 'POST' && pathname === '/api/password') {
       const input = await jsonBody(req);
       throttle(`password:${profile.id}`, 10);
-      const { uid, cookie } = await accounts.changePassword(profile, input);
-      const state = project(await store.read(uid));
+      const { uid, cookie, sessionId } = await accounts.changePassword(profile, input);
+      const state = project(await store.read(uid, { sessionId }));
       setCookie(res, cookie, sessionMs / 1000);
       return sendJson(res, 200, { state });
     }
@@ -401,11 +420,11 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
     if (req.method === 'POST' && pathname === '/api/profile/photo') {
       const { data } = await jsonBody(req, 170 * 1024);
       await store.setProfilePhoto(profile.id, profilePhoto(data));
-      return sendJson(res, 200, { state: project(await store.read(profile.id)) });
+      return sendJson(res, 200, { state: project(await store.read(profile.id, { sessionId: profile.sessionId })) });
     }
     if (req.method === 'POST' && pathname === '/api/notifications/read') {
       await store.markNotificationsRead(profile.id);
-      return sendJson(res, 200, { state: project(await store.read(profile.id)) });
+      return sendJson(res, 200, { state: project(await store.read(profile.id, { sessionId: profile.sessionId })) });
     }
     if (req.method === 'GET' && pathname.startsWith('/api/avatars/')) {
       const owner = await store.getUser(id(decodeURIComponent(pathname.split('/').at(-1))));
@@ -419,7 +438,7 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
       return res.end(photo.data);
     }
     if (req.method === 'GET' && pathname.startsWith('/api/conversations/')) {
-      const { recipient, ...conversation } = await store.readConversation(profile.id, id(decodeURIComponent(pathname.split('/').at(-1))));
+      const { recipient, ...conversation } = await store.readConversation(profile.id, id(decodeURIComponent(pathname.split('/').at(-1))), { sessionId: profile.sessionId });
       return sendJson(res, 200, { conversation });
     }
     if (req.method === 'POST' && pathname === '/api/actions') {
@@ -428,16 +447,16 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
       if (action.type === 'saveUser') {
         if (profile.role !== 'admin') throw new HttpError(403, 'Somente a administração pode gerenciar usuários.');
         if (!action.user.id) {
-          state = await accounts.provision(profile.id, action.user);
+          state = await accounts.provision(profile.id, action.user, { sessionId: profile.sessionId });
         } else {
           const existing = await store.getUser(action.user.id);
           if (!existing) throw new HttpError(404, 'Usuário não encontrado.');
           if (existing.email !== action.user.email) throw new HttpError(400, 'O e-mail de acesso é fixo após o cadastro.');
           const { initialPassword, ...user } = action.user;
-          state = await store.act(profile.id, { ...action, user });
+          state = await store.act(profile.id, { ...action, user }, { sessionId: profile.sessionId });
         }
       } else {
-        state = await store.act(profile.id, action);
+        state = await store.act(profile.id, action, { sessionId: profile.sessionId });
       }
       if (action.type === 'reply') wakeOutbox();
       return sendJson(res, 200, { state: project(state) });

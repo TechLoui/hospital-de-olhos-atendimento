@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { applicationDefault, cert, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
@@ -49,6 +49,13 @@ export function createAccounts(auth, store, env = process.env, fetcher = fetch) 
     ? `http://${emulator}/identitytoolkit.googleapis.com/v1/accounts`
     : 'https://identitytoolkit.googleapis.com/v1/accounts';
 
+  function sessionDetails(cookie) {
+    if (typeof cookie !== 'string' || cookie.length > 4096 || !/^[a-f0-9-]{36}~[^~]+$/.test(cookie)) {
+      throw new HttpError(401, 'Entre novamente para continuar.');
+    }
+    return { id: createHash('sha256').update(cookie).digest('hex'), token: cookie.slice(37) };
+  }
+
   async function identityRequest(operation, input) {
     let response;
     try {
@@ -81,26 +88,53 @@ export function createAccounts(auth, store, env = process.env, fetcher = fetch) 
     const { localId, idToken } = await authenticate(email, password);
     const profile = await store.getUser(localId);
     if (!profile?.active || profile.email !== normalizeEmail(email)) throw new HttpError(401, 'E-mail ou senha inválidos.');
-    return { uid: localId, cookie: await auth.createSessionCookie(idToken, { expiresIn: sessionMs }) };
+    const token = await auth.createSessionCookie(idToken, { expiresIn: sessionMs });
+    // A nonce distinguishes browser sessions even if Firebase issues identical
+    // cookies for two logins by the same user within the same second.
+    const cookie = `${randomUUID()}~${token}`;
+    const { id: sessionId } = sessionDetails(cookie);
+    await store.registerSession(localId, sessionId, new Date(Date.now() + sessionMs).toISOString());
+    return { uid: localId, cookie, sessionId };
   }
 
-  async function verify(cookie) {
-    if (typeof cookie !== 'string' || !cookie || cookie.length > 4096) throw new HttpError(401, 'Entre novamente para continuar.');
+  async function verifiedCookie(cookie) {
+    const { id: sessionId, token } = sessionDetails(cookie);
     let decoded;
     try {
-      decoded = await auth.verifySessionCookie(cookie, true);
+      decoded = await auth.verifySessionCookie(token, true);
     } catch (error) {
       if (['auth/invalid-session-cookie', 'auth/session-cookie-expired', 'auth/session-cookie-revoked', 'auth/user-disabled', 'auth/user-not-found', 'auth/argument-error'].includes(error.code)) {
         throw new HttpError(401, 'Entre novamente para continuar.');
       }
       throw new HttpError(503, 'Não foi possível verificar sua sessão.');
     }
-    const profile = await store.getUser(decoded.uid);
-    if (!profile?.active || profile.email !== normalizeEmail(decoded.email)) throw new HttpError(401, 'Entre novamente para continuar.');
-    return profile;
+    return { decoded, sessionId };
   }
 
-  async function provision(actorId, draft) {
+  async function verify(cookie) {
+    const { decoded, sessionId } = await verifiedCookie(cookie);
+    const [profile, session] = await Promise.all([store.getUser(decoded.uid), store.getSession(sessionId)]);
+    if (!profile?.active || profile.email !== normalizeEmail(decoded.email)) throw new HttpError(401, 'Entre novamente para continuar.');
+    if (session?.userId !== decoded.uid || !(session.expiresAt > new Date().toISOString())) throw new HttpError(401, 'Entre novamente para continuar.');
+    return { ...profile, sessionId };
+  }
+
+  async function renewPresence(profile) {
+    if (!profile.mustChangePassword) await store.renewPresence(profile.id, profile.sessionId);
+  }
+
+  async function heartbeat(cookie) {
+    const { decoded, sessionId } = await verifiedCookie(cookie);
+    await store.renewPresence(decoded.uid, sessionId, { email: normalizeEmail(decoded.email) });
+  }
+
+  async function logout(cookie) {
+    let sessionId;
+    try { sessionId = sessionDetails(cookie).id; } catch { return; }
+    await store.endSession(sessionId);
+  }
+
+  async function provision(actorId, draft, { sessionId } = {}) {
     const { initialPassword, ...user } = draft ?? {};
     validatePassword(initialPassword);
     const email = normalizeEmail(user.email);
@@ -114,7 +148,7 @@ export function createAccounts(auth, store, env = process.env, fetcher = fetch) 
       throw error;
     }
     try {
-      return await store.act(actorId, { type: 'saveUser', user: { ...user, id: uid, email } }, { allowCreateWithId: true });
+      return await store.act(actorId, { type: 'saveUser', user: { ...user, id: uid, email } }, { allowCreateWithId: true, sessionId });
     } catch (error) {
       // Compensate only if Firestore confirms the profile was never written.
       // A timeout after commit must not delete a working identity.
@@ -155,5 +189,5 @@ export function createAccounts(auth, store, env = process.env, fetcher = fetch) 
     }
   }
 
-  return { login, verify, provision, changePassword, resetPassword };
+  return { login, verify, provision, changePassword, resetPassword, renewPresence, heartbeat, logout };
 }

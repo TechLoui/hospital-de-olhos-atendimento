@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { applyAction, can, getVisibleConversations, initialState } from '../src/operations.js';
+import { applyAction, can, dispatchAvailable, getVisibleConversations, initialState } from '../src/operations.js';
 
 const DAY = 86_400_000;
 const MAX_PHOTO_BYTES = 512 * 1024;
@@ -106,11 +106,12 @@ function jpegBytes(photo) {
   return bytes;
 }
 
-export function createStore(db) {
+export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, renewAfterMs = 60_000 } = {}) {
   const meta = db.doc('hospitalOperations/main');
   const collection = (name) => meta.collection(name);
   const users = collection('users');
   const photos = collection('photos');
+  const sessions = collection('sessions');
   const departments = collection('departments');
   const categories = collection('categories');
   const conversations = collection('conversations');
@@ -125,6 +126,79 @@ export function createStore(db) {
   async function getUser(id) {
     if (!validId(id) || id === SYSTEM) return undefined;
     return documentData(await users.doc(id).get());
+  }
+
+  function sessionRef(id) {
+    if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) {
+      throw new StoreError('session_ended', 401, 'Entre novamente para continuar.');
+    }
+    return sessions.doc(id);
+  }
+
+  function requireRegistered(snapshot, userId, at = iso(clock())) {
+    const session = snapshot.data();
+    if (!snapshot.exists || session.userId !== userId || !(session.expiresAt > at)) {
+      throw new StoreError('session_ended', 401, 'Entre novamente para continuar.');
+    }
+    return session;
+  }
+
+  async function registerSession(userId, id, expiresAt) {
+    const ref = sessionRef(id);
+    const at = iso(clock());
+    if (typeof expiresAt !== 'string' || !Number.isFinite(Date.parse(expiresAt)) || expiresAt <= at) invalid('Sessão inválida.');
+    await db.runTransaction(async transaction => {
+      requireProfile(documentData(await transaction.get(profileRef(userId))));
+      const expired = await rows(transaction, sessions.where('expiresAt', '<=', at).orderBy('expiresAt').limit(25));
+      for (const session of expired) transaction.delete(sessions.doc(session.id));
+      transaction.create(ref, { userId, expiresAt, presenceUntil: iso(0) });
+    });
+  }
+
+  async function getSession(id) {
+    return documentData(await sessionRef(id).get());
+  }
+
+  async function endSession(id) {
+    const ref = sessionRef(id);
+    return db.runTransaction(async transaction => {
+      const metadata = requireMetadata(await transaction.get(meta));
+      const session = await transaction.get(ref);
+      if (!session.exists) return false;
+      transaction.delete(ref);
+      transaction.update(meta, { revision: metadata.revision + 1 });
+      return true;
+    });
+  }
+
+  async function renewPresence(userId, id, { email } = {}) {
+    const ref = sessionRef(id);
+    return db.runTransaction(async transaction => {
+      const at = iso(clock());
+      const [snapshot, profile] = await Promise.all([
+        transaction.get(ref), transaction.get(profileRef(userId)),
+      ]);
+      const session = requireRegistered(snapshot, userId, at);
+      const user = requireSession(documentData(profile));
+      if (email !== undefined && user.email !== email) throw new StoreError('session_ended', 401, 'Entre novamente para continuar.');
+      const until = iso(Math.min(Date.parse(session.expiresAt), Date.parse(at) + presenceMs));
+      if (session.presenceUntil > iso(Date.parse(at) + presenceMs - renewAfterMs)) return false;
+
+      let state;
+      let next;
+      if (!(session.presenceUntil > at) && user.status === 'available' && user.role !== 'admin') {
+        const others = await rows(transaction, sessions.where('userId', '==', userId));
+        if (!others.some(other => other.presenceUntil > at && other.expiresAt > at)) {
+          const metadata = requireMetadata(await transaction.get(meta));
+          state = await actionState(transaction, metadata, userId, user, { type: 'setPresence' });
+          state.onlineUserIds = [...new Set([...state.onlineUserIds, userId])];
+          next = dispatchAvailable(state, { at });
+        }
+      }
+      transaction.update(ref, { presenceUntil: until });
+      if (next && !isDeepStrictEqual(state.conversations, next.conversations)) writeState(transaction, state, next);
+      return true;
+    });
   }
 
   async function init(bootstrapUser) {
@@ -154,10 +228,11 @@ export function createStore(db) {
     return users.doc(actorId);
   }
 
-  async function read(actorId) {
+  async function read(actorId, { sessionId } = {}) {
     const actorRef = profileRef(actorId);
     return db.runTransaction(async (transaction) => {
       const metadata = requireMetadata(await transaction.get(meta));
+      if (sessionId) requireRegistered(await transaction.get(sessionRef(sessionId)), actorId);
       const actor = requireProfile(documentData(await transaction.get(actorRef)));
       if (actor.mustChangePassword) {
         return {
@@ -166,7 +241,7 @@ export function createStore(db) {
           flow: { options: [] }, settings: {},
         };
       }
-      const cutoff = iso(Date.now() - 31 * DAY);
+      const cutoff = iso(clock() - 31 * DAY);
       const [team, sectors, reasons, open, recent, recentLeads, activeLeads, recentAudit] = await Promise.all([
         rows(transaction, users), rows(transaction, departments), rows(transaction, categories),
         rows(transaction, openConversations), rows(transaction, conversations.where('closedAt', '>=', cutoff)),
@@ -184,13 +259,14 @@ export function createStore(db) {
     }, { readOnly: true });
   }
 
-  async function readConversation(actorId, id) {
+  async function readConversation(actorId, id, { sessionId } = {}) {
     const actorRef = profileRef(actorId);
     if (!validId(id)) throw new StoreError('not_found', 404, 'Atendimento indisponível.');
     const ref = conversations.doc(id);
     return db.runTransaction(async (transaction) => {
       const [actorSnapshot, itemSnapshot] = await Promise.all([transaction.get(actorRef), transaction.get(ref)]);
       const actor = requireSession(documentData(actorSnapshot));
+      if (sessionId) requireRegistered(await transaction.get(sessionRef(sessionId)), actorId);
       const item = documentData(itemSnapshot);
       if (!item || !getVisibleConversations({ currentUserId: actorId, users: [actor], conversations: [item] }).length) {
         throw new StoreError('not_found', 404, 'Atendimento indisponível.');
@@ -206,16 +282,18 @@ export function createStore(db) {
 
   async function actionState(transaction, metadata, actorId, actor, action) {
     const type = action.type;
-    const [team, sectors, reasons, subjects, leadSnapshot] = await Promise.all([
+    const [team, sectors, reasons, subjects, leadSnapshot, liveSessions] = await Promise.all([
       teamActions.has(type) ? rows(transaction, users) : actor ? [actor] : [],
       rows(transaction, departments),
       ['close', 'saveDepartment', 'saveCategory'].includes(type) ? rows(transaction, categories) : [],
       openActions.has(type) ? rows(transaction, openConversations)
         : type === 'reply' ? transaction.get(conversations.doc(action.id)).then(documentData).then((item) => item ? [item] : []) : [],
       type === 'updateLead' ? transaction.get(leads.doc(action.id)) : null,
+      openActions.has(type) ? rows(transaction, sessions.where('presenceUntil', '>', iso(clock()))) : [],
     ]);
     return {
       ...metadata, currentUserId: actorId, users: team, departments: sectors, categories: reasons,
+      onlineUserIds: [...new Set(liveSessions.filter(session => session.expiresAt > iso(clock())).map(session => session.userId))],
       conversations: subjects.map(preview), leads: leadSnapshot?.exists ? [documentData(leadSnapshot)] : [], audit: [],
     };
   }
@@ -315,7 +393,7 @@ export function createStore(db) {
       invalid('Eco de mensagem inválido.');
     }
     return db.runTransaction(async transaction => {
-      const at = iso();
+      const at = iso(clock());
       const metadata = requireMetadata(await transaction.get(meta));
       if ((await transaction.get(eventRef)).exists) return { revision: metadata.revision, duplicate: true };
       const echo = { recipient, phone, externalMessageId: externalId, text: body, at: iso(Date.parse(action.externalAt)) };
@@ -343,7 +421,7 @@ export function createStore(db) {
     const recipientRef = intake.doc(digest(recipient));
     const phoneRef = phone && phone !== recipient ? intake.doc(digest(phone)) : null;
     return db.runTransaction(async (transaction) => {
-      const now = Date.now();
+      const now = clock();
       const at = iso(now);
       const inboundAt = firstMessageAt(action.externalAt, now);
       const metadata = requireMetadata(await transaction.get(meta));
@@ -398,7 +476,7 @@ export function createStore(db) {
     });
   }
 
-  async function act(actorId, action, { allowCreateWithId = false } = {}) {
+  async function act(actorId, action, { allowCreateWithId = false, sessionId } = {}) {
     if (actorId === SYSTEM) {
       if (action?.type === 'echo') return receiveEcho(action);
       if (action?.type !== 'receive') invalid('Ação de sistema inválida.');
@@ -412,6 +490,7 @@ export function createStore(db) {
 
     await db.runTransaction(async (transaction) => {
       const metadata = requireMetadata(await transaction.get(meta));
+      if (sessionId) requireRegistered(await transaction.get(sessionRef(sessionId)), actorId);
       const actor = requireSession(documentData(await transaction.get(actorRef)));
       if (!can({ currentUserId: actorId, users: [actor] }, actionPermissions[action.type])) {
         throw new StoreError('forbidden', 403, 'Seu perfil não tem permissão para esta ação.');
@@ -426,7 +505,7 @@ export function createStore(db) {
           invalid('O e-mail de acesso não pode ser alterado nesta tela.');
         }
       }
-      const at = iso();
+      const at = iso(clock());
       if (action.type === 'reply') {
         if (subject.channel !== 'whatsapp' || !subject.recipient) invalid('Este atendimento não tem um canal de envio ativo.');
         if (!(Date.parse(subject.lastInboundAt) + DAY > Date.parse(at))) {
@@ -447,7 +526,7 @@ export function createStore(db) {
       }
       writeState(transaction, state, next);
     });
-    return read(actorId);
+    return read(actorId, { sessionId });
   }
 
   async function setPasswordChanged(id) {
@@ -510,6 +589,7 @@ export function createStore(db) {
 
   return {
     init, read, act, getUser, readConversation, setPasswordChanged, subscribe,
+    registerSession, getSession, endSession, renewPresence,
     setProfilePhoto, getProfilePhoto, markNotificationsRead,
   };
 }

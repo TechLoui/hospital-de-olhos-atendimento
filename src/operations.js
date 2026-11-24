@@ -123,6 +123,7 @@ function dispatchQueue(state, at) {
     if (!activeDepartment(state, conversation.departmentId)) continue;
     const candidates = state.users
       .filter((user) => user.active && !user.mustChangePassword && user.role !== 'admin' && user.status === 'available'
+        && (!state.onlineUserIds || state.onlineUserIds.includes(user.id))
         && inDepartment(user, conversation.departmentId))
       .map((user) => ({
         user,
@@ -378,6 +379,12 @@ function updateLead(state, action, at) {
   lead.status = action.status;
   const labels = { new: 'Novo', in_progress: 'Em acompanhamento', converted: 'Convertido', lost: 'Perdido' };
   record(state, `${lead.name}: lead atualizado para “${labels[action.status]}”.`, at);
+}
+
+export function dispatchAvailable(state, { at = new Date().toISOString() } = {}) {
+  const next = structuredClone(state);
+  dispatchQueue(next, at);
+  return next;
 }
 
 export function applyAction(state, action, { at = new Date().toISOString(), whatsapp, allowCreateWithId = false } = {}) {

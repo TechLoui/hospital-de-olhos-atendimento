@@ -23,6 +23,8 @@ Abra [a central local](http://127.0.0.1:4174/). Em **Equipe e usuários**, crie 
 
 A atribuição considera departamento, presença e capacidade. A fila avança ao encerrar ou transferir uma conversa, ou quando um atendente volta a ficar disponível. A transação no Firestore decide a atribuição. O servidor transmite somente os dados autorizados para cada sessão.
 
+Na versão com servidor, a preferência **Disponível** só permite novas atribuições enquanto houver uma sessão autenticada confirmando presença pelo navegador. Sem confirmação por 120 segundos, o atendente deixa de receber novos casos; os atendimentos em andamento mantêm seu responsável. Outra sessão válida do mesmo usuário continua habilitando a distribuição. Ao retornar, a sessão pode receber os itens que aguardam na fila. Renovações rotineiras de presença não alteram a revisão do estado. Após esta atualização do formato das sessões, usuários com cookies anteriores precisam entrar novamente.
+
 ### Validação automatizada
 
 ```sh
