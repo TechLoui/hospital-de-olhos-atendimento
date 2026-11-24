@@ -4,9 +4,8 @@ Registro de configuração atualizado em 24/11/2026 com os dados informados pelo
 
 | Dado | Valor |
 | --- | --- |
-| Número informado pelo hospital | +55 64 99974-8080 |
-| Número informado no formato internacional | `5564999748080` |
-| Número exibido no WhatsApp Manager, com oito dígitos locais | +55 64 9974-8080 |
+| Telefone público confirmado pelo hospital e exibido no WhatsApp Manager | +55 64 9974-8080 |
+| Telefone público no formato internacional | `556499748080` |
 | Portfólio empresarial / Business ID | `511676134020206` |
 | WABA ID do hospital, confirmado no WhatsApp Manager pelo `asset_id` | `4410011432650335` |
 | WAAC real atribuído ao usuário de sistema | `2126842537904631` |
@@ -93,11 +92,11 @@ Essas verificações comprovam as atribuições e a autorização do token para 
 
 O caminho previsto é a coexistência: WhatsApp Business no celular e Cloud API no mesmo número. A [documentação oficial da Meta](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users/) exige que a integração de Embedded Signup seja oferecida por um **Tech Provider ou Solution Partner**. A criação de um app comum, isoladamente, não comprova acesso a esse fluxo nem a elegibilidade do número.
 
-A consulta ao WhatsApp Manager mostrou **Hospital de Olhos Rio Verde**, o número exibido **+55 64 9974-8080**, status **Conectado**, Phone Number ID **`1041569885698137`**, WABA **`4410011432650335`** e o parceiro **Wellon Digital Ltda**, com controle total. A associação ao WABA foi confirmada pelo `asset_id` do Manager. O número exibido com oito dígitos locais e o número canônico de nove dígitos informado pelo hospital permanecem registrados separadamente. A conexão existente não foi alterada; a consulta não comprova vínculo do número real com o aplicativo `1650797566794445`.
+A consulta ao WhatsApp Manager mostrou **Hospital de Olhos Rio Verde**, o número exibido **+55 64 9974-8080**, status **Conectado**, Phone Number ID **`1041569885698137`**, WABA **`4410011432650335`** e o parceiro **Wellon Digital Ltda**, com controle total. A associação ao WABA foi confirmada pelo `asset_id` do Manager. O responsável confirmou que o telefone público correto é **`+556499748080`**, o mesmo exibido no Manager. A conexão existente foi preservada durante a preparação da central; o vínculo posterior do app e o recebimento em observação estão registrados na seção Servidor.
 
 Antes de alterar a integração do número em uso:
 
-1. Conciliar a apresentação do número canônico e conferir os aplicativos já vinculados aos ativos reais. O WABA, o Phone Number ID e o parceiro atual foram identificados no Manager. Na sessão consultada, o portfólio “Hospital de Olhos Rio Verde” aparece como não verificado.
+1. Usar o telefone confirmado `+556499748080` e conferir os aplicativos vinculados aos ativos reais. O WABA, o Phone Number ID e o parceiro atual foram identificados no Manager. Na sessão consultada, o portfólio “Hospital de Olhos Rio Verde” aparece como não verificado.
 2. Confirmar as permissões e a situação da integração atual com o parceiro. Se for necessário um novo Embedded Signup, definir o Tech Provider/Solution Partner responsável e usar uma versão atualmente suportada do cadastro.
 3. Usar o servidor HTTPS público já disponibilizado para validar a integração escolhida com as credenciais correspondentes. A prévia estática do Sites não executa o webhook; o endereço local também não recebe chamadas da Meta.
 4. Se a conferência indicar necessidade de cadastro, usar a opção oficial de conectar a conta existente do WhatsApp Business. A pessoa com o celular confirma a conexão pelo método apresentado pela Meta.
@@ -167,6 +166,8 @@ O responsável decidiu manter o **Spark** e **deixar o backup diário pendente**
 ## Validar antes de atender pacientes
 
 Use primeiro contatos de teste autorizados. Confira o recebimento, a seleção de departamento, a distribuição única entre dois atendentes, a resposta pelo painel, o texto enviado pelo celular e o encerramento que libera a próxima conversa. Repita um webhook com o mesmo ID para confirmar que não duplica mensagens nem atendimentos. Confirme os recibos da Meta e a restrição de resposta fora da janela de 24 horas.
+
+O responsável solicitou a validação de todo o painel. O primeiro acesso administrativo interativo ainda depende de ele definir a própria senha pelo fluxo seguro; a inspeção autenticada completa das abas e formulários não foi concluída. Os testes de servidor e emuladores abaixo não devem ser apresentados como essa validação visual.
 
 A suíte local completa com emuladores opcionais passou **59/59**, sem testes ignorados, antes da correção adicional de retenção do pré-atendimento. Ela inclui Authentication e Firestore emulados, duas instâncias HTTP, sessões simultâneas, disputa pela mesma conversa, leitura protegida de anexos, bloqueio de envio em observação e com perda conhecida de controle, proteção de destino/limite/tempo de download e cancelamento por geração. Após essa correção, os testes focados de store e operações passaram **26/26**, incluindo duas regressões de retorno após 25 horas: escolha de menu antigo e emissão de menu novo com preservação da mídia pendente. A suíte completa não foi repetida depois dessa correção.
 
