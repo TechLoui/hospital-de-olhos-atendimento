@@ -13,6 +13,8 @@ const deliveryLabels = {
   read: ['check-double', 'Lida'],
   failed: ['info', 'Falha no envio'],
   unknown: ['info', 'Envio não confirmado'],
+  cancelled: ['info', 'Envio cancelado na transição do canal'],
+  owner_blocked: ['lock', 'Envio bloqueado: outro provedor controla a conversa'],
 };
 const day = 86_400_000;
 const dayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', dateStyle: 'short' });
@@ -105,6 +107,41 @@ function inboxList({ actor, state, view, matches, scoped, tab, selected, departm
   </aside>`;
 }
 
+const inlineImageTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const inlineAudioTypes = new Set(['audio/mpeg', 'audio/mp4', 'audio/ogg', 'audio/aac', 'audio/wav', 'audio/webm', 'audio/flac']);
+const mediaLabels = {
+  image: ['Imagem recebida', 'imagem'], audio: ['Áudio recebido', 'áudio'],
+  document: ['Documento recebido', 'documento'], video: ['Vídeo recebido', 'vídeo'],
+  sticker: ['Figurinha recebida', 'figurinha'],
+};
+
+function attachmentContent(conversation, message) {
+  const media = message.from === 'patient' ? message.media : null;
+  if (!media || typeof conversation.id !== 'string' || typeof message.id !== 'string' || !message.id) return null;
+  const [label, kind] = mediaLabels[media.type] ?? ['Arquivo recebido', 'arquivo'];
+  const filename = typeof media.filename === 'string'
+    ? media.filename.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 240) : '';
+  const mime = typeof media.mimeType === 'string' ? media.mimeType.split(';')[0].trim().toLowerCase() : '';
+  const url = `/api/conversations/${encodeURIComponent(conversation.id)}/messages/${encodeURIComponent(message.id)}/media`;
+  const download = `${url}?download=1`;
+  const downloadLabel = `Baixar ${kind}${filename ? `: ${filename}` : ''}`;
+  const downloadLink = `<a class="chat-media-download" href="${esc(download)}" download aria-label="${esc(downloadLabel)}">${icon('download', 15)}<span>Baixar ${kind}</span></a>`;
+  let content;
+  if (media.type === 'image' && inlineImageTypes.has(mime)) {
+    content = `<a class="chat-media-image" href="${esc(url)}" target="_blank" rel="noopener noreferrer" aria-label="Abrir imagem recebida em nova aba">
+      <img src="${esc(url)}" loading="lazy" decoding="async" alt="${esc(filename || label)}"></a>${downloadLink}`;
+  } else if (media.type === 'audio' && inlineAudioTypes.has(mime)) {
+    content = `<span class="chat-media-title">${label}</span><audio controls preload="none" src="${esc(url)}" aria-label="${esc(filename ? `${label}: ${filename}` : label)}">
+      <a href="${esc(download)}" download>Baixar áudio</a></audio>${downloadLink}`;
+  } else {
+    content = `<a class="chat-media-file" href="${esc(download)}" download aria-label="${esc(downloadLabel)}">${icon('download', 19)}
+      <span><strong>${esc(filename || label)}</strong><small>Baixar ${kind}</small></span></a>`;
+  }
+  const caption = typeof media.caption === 'string' && media.caption.trim()
+    ? media.caption : message.text && message.text !== label ? message.text : '';
+  return `<div class="chat-media">${content}${caption ? `<p class="chat-media-caption">${esc(caption)}</p>` : ''}</div>`;
+}
+
 function chatMessages(conversation, today, yesterday) {
   let previousDay = '';
   return conversation.messages.map((message) => {
@@ -118,8 +155,10 @@ function chatMessages(conversation, today, yesterday) {
     </p>`;
     const outgoing = message.from === 'agent';
     const delivery = deliveryLabels[message.deliveryStatus];
+    const attachment = attachmentContent(conversation, message);
     return `${dateSeparator}<div class="chat-row chat-${outgoing ? 'agent' : 'patient'}">
-      <div class="chat-bubble"><p><span class="sr-only">${outgoing ? 'Equipe: ' : 'Contato: '}</span>${esc(message.text)}</p>
+      <div class="chat-bubble">${attachment ? `<span class="sr-only">Contato: </span>${attachment}`
+        : `<p><span class="sr-only">${outgoing ? 'Equipe: ' : 'Contato: '}</span>${esc(message.text)}</p>`}
         <div class="chat-meta">
           <time datetime="${esc(message.at)}">${fmtTime(message.at)}</time>
           ${delivery ? `<span class="chat-delivery" data-delivery="${esc(message.deliveryStatus)}" title="${esc(delivery[1])}">
@@ -149,7 +188,9 @@ function inboxConversation({ state, actor, selected, visible, departmentName, to
   const atCapacity = eligible && visible.filter((item) => item.status === 'active' && item.agentId === actor.id).length >= capacity;
   const mayClaim = eligible && !atCapacity;
   const whatsapp = selected.channel === 'whatsapp';
-  const canReply = canOperate && (!whatsapp || Date.now() - new Date(selected.lastInboundAt).valueOf() < day);
+  const observe = whatsapp && state.whatsapp?.mode === 'observe';
+  const ownerBlocked = whatsapp && selected.threadOwned === false;
+  const canReply = canOperate && !observe && !ownerBlocked && (!whatsapp || Date.now() - new Date(selected.lastInboundAt).valueOf() < day);
   const owner = state.users.find((user) => user.id === selected.agentId);
   const reason = state.categories.find((category) => category.id === selected.categoryId);
   const [noticeIcon, notice] = replyNotice({ conversation: selected, canOperate, whatsapp, atCapacity, mayClaim });
@@ -177,6 +218,7 @@ function inboxConversation({ state, actor, selected, visible, departmentName, to
       ${owner ? `<span>${icon('headset', 14)}${esc(owner.name)}</span>` : ''}
     </div>
     <div class="chat-history" id="chat-history" role="log" aria-label="Histórico da conversa" tabindex="0">
+      ${selected.messages?.some(message => message.from === 'patient' && message.media) ? '<p class="chat-media-availability">Anexos de até 20 MB. Disponibilidade temporária da Meta.</p>' : ''}
       ${selected.messages?.length ? chatMessages(selected, today, yesterday) : '<p class="chat-history-empty">Ainda não há mensagens nesta conversa.</p>'}
       ${selected.status === 'closed' ? `<p class="chat-notice chat-event">${icon('check-circle', 15)}
         <span>${esc(reason?.name ?? 'Encerrado')}${selected.notes ? ' · ' + esc(selected.notes) : ''}</span></p>` : ''}
@@ -185,7 +227,7 @@ function inboxConversation({ state, actor, selected, visible, departmentName, to
       <input type="hidden" name="id" value="${esc(selected.id)}"><label class="sr-only" for="message">Mensagem</label>
       <input id="message" name="text" required maxlength="2000" autocomplete="off" placeholder="Digite sua mensagem…">
       <button type="submit" class="btn btn-primary" aria-label="Enviar mensagem">${icon('send', 18)}<span>Enviar</span></button>
-    </form>` : `<div class="chat-readonly">${icon(noticeIcon, 17)}<span>${notice}</span></div>`}
+    </form>` : `<div class="chat-readonly">${icon(observe || ownerBlocked ? 'lock' : noticeIcon, 17)}<span>${observe ? 'Canal em observação. As mensagens recebidas ficam visíveis; o envio está desabilitado.' : ownerBlocked ? 'Esta conversa está sob controle de outro provedor. O envio está bloqueado.' : notice}</span></div>`}
   </article>`;
 }
 

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { WhatsAppSendError } from './whatsapp.mjs';
 
 const deliveryRank = {
@@ -6,6 +6,7 @@ const deliveryRank = {
 };
 const documentId = /^[A-Za-z0-9_-]{1,128}$/;
 const iso = (milliseconds) => new Date(milliseconds).toISOString();
+const suppressed = Symbol('suppressed');
 
 function removeLease(data) {
   const next = { ...data };
@@ -27,11 +28,13 @@ export function createOutbox(db, client, {
 } = {}) {
   const meta = db.doc('hospitalOperations/main');
   const jobs = meta.collection('whatsappOutbox');
+  const owners = meta.collection('whatsappThreadOwners');
   let generation;
   let timer;
   let inFlight;
   let ticking = false;
   let wakeRequested = false;
+  let observedPaused = false;
 
   function writeDelivery(tx, ref, previous, next, metadata) {
     tx.set(ref, next);
@@ -61,8 +64,32 @@ export function createOutbox(db, client, {
   async function claim(ref) {
     return db.runTransaction(async (tx) => {
       const date = iso(now());
+      const metadata = (await tx.get(meta)).data();
+      const channel = metadata?.whatsappChannel;
+      if (!metadata || (channel && channel.mode !== 'active')) {
+        observedPaused = Boolean(channel && channel.mode !== 'active');
+        return null;
+      }
       const job = (await tx.get(ref)).data();
       if (job?.status !== 'pending' || typeof job.nextAttemptAt !== 'string' || job.nextAttemptAt > date) return null;
+      let blocked;
+      if (channel?.generation && job.channelGeneration !== channel.generation) {
+        blocked = { status: 'cancelled', reason: 'channel_changed' };
+      } else {
+        const recipient = job.phone || job.to;
+        const owner = typeof recipient === 'string' && recipient
+          ? (await tx.get(owners.doc(createHash('sha256').update(recipient).digest('hex')))).data() : null;
+        if (owner?.owned === false) blocked = { status: 'owner_blocked', reason: 'not_thread_owner', code: 131070 };
+      }
+      if (blocked) {
+        const next = removeLease(job);
+        delete next.nextAttemptAt;
+        next.status = blocked.status;
+        next.updatedAt = date;
+        next.lastError = { code: blocked.code ?? null, httpStatus: null, reason: blocked.reason };
+        writeDelivery(tx, ref, job, next, metadata);
+        return suppressed;
+      }
       const next = { ...job };
       delete next.nextAttemptAt;
       next.status = 'sending';
@@ -88,9 +115,11 @@ export function createOutbox(db, client, {
         next.metaAcceptance = result.status;
         delete next.lastError;
       } else {
-        next.status = result.outcome === 'rejected' ? 'failed' : 'unknown';
+        const ownerBlocked = result.code === 131070;
+        next.status = ownerBlocked ? 'owner_blocked' : result.outcome === 'rejected' ? 'failed' : 'unknown';
         next.lastError = { code: result.code ?? null, httpStatus: result.httpStatus ?? null };
-        if (result.outcome === 'rejected' && result.retryable && job.attempts < maxAttempts) {
+        if (ownerBlocked) next.lastError.reason = 'not_thread_owner';
+        if (!ownerBlocked && result.outcome === 'rejected' && result.retryable && job.attempts < maxAttempts) {
           next.status = 'pending';
           next.nextAttemptAt = iso(now() + Math.min(60_000, 5_000 * 2 ** (job.attempts - 1)));
         }
@@ -101,7 +130,8 @@ export function createOutbox(db, client, {
 
   async function dispatch(ref) {
     const job = await claim(ref);
-    if (!job) return;
+    if (!job) return false;
+    if (job === suppressed) return true;
     let result;
     try {
       const options = { callbackData: ref.id };
@@ -117,15 +147,21 @@ export function createOutbox(db, client, {
       else result = { outcome: error instanceof TypeError ? 'rejected' : 'unknown' };
     }
     await settle(ref, job, result);
+    return true;
   }
 
   async function runBatch() {
     const expired = await expireLeases();
+    if (observedPaused) {
+      const channel = await db.runTransaction(async (tx) => (await tx.get(meta)).data()?.whatsappChannel, { readOnly: true });
+      observedPaused = Boolean(channel && channel.mode !== 'active');
+      if (observedPaused) return expired;
+    }
     const ready = await jobs.where('nextAttemptAt', '<=', iso(now())).orderBy('nextAttemptAt').limit(batchSize).get();
     const results = await Promise.allSettled(ready.docs.map(({ ref }) => dispatch(ref)));
     const failure = results.find((item) => item.status === 'rejected');
     if (failure) throw failure.reason;
-    return expired || ready.docs.length > 0;
+    return expired || results.some((item) => item.status === 'fulfilled' && item.value);
   }
 
   function runOnce() {
@@ -176,12 +212,16 @@ export function createOutbox(db, client, {
       if ((deliveryRank[job.deliveryStatus] ?? 0) >= deliveryRank[event.status]) return false;
       const next = removeLease(job);
       delete next.nextAttemptAt;
-      next.status = event.status === 'failed' ? 'failed' : 'accepted';
+      const ownerBlocked = event.status === 'failed' && event.errors?.some(error => error.code === 131070);
+      next.status = ownerBlocked ? 'owner_blocked' : event.status === 'failed' ? 'failed' : 'accepted';
       next.metaMessageId = event.id;
       next.deliveryStatus = event.status;
       next.deliveryStatusAt = event.at;
       next.updatedAt = iso(now());
-      if (event.status === 'failed') next.lastError = { code: event.errors?.[0]?.code ?? null, httpStatus: null };
+      if (event.status === 'failed') next.lastError = {
+        code: ownerBlocked ? 131070 : event.errors?.[0]?.code ?? null, httpStatus: null,
+        ...(ownerBlocked ? { reason: 'not_thread_owner' } : {}),
+      };
       else delete next.lastError;
       writeDelivery(tx, ref, job, next, metadata);
       return true;

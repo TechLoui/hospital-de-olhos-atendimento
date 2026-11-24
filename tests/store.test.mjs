@@ -111,6 +111,125 @@ function inbound(id, options = {}) {
   };
 }
 
+test('preserves deduplicated inbound media through intake and enforces conversation-scoped file access', async () => {
+  const db = firestoreFixture();
+  const store = createStore(db);
+  await store.init(bootstrap);
+  const photo = { id: '12340001', type: 'image', mimeType: 'image/jpeg', caption: '<exame>', filename: 'imagem.jpg' };
+  await store.act('system', inbound('wamid.media-first', { text: 'Imagem recebida: <exame>', media: photo }));
+  await store.act('system', inbound('wamid.media-first', { media: photo }));
+  assert.deepEqual(db.collectionRows(`${root}/pendingIntake`)[0].media, photo);
+  await store.act('system', inbound('wamid.media-choice', { optionId: 'menu-exames' }));
+  const conversation = (await store.read(bootstrap.id)).conversations[0];
+  await store.act('system', inbound('wamid.media-audio', { text: 'Áudio recebido', media: { id: '12340002', type: 'audio', mimeType: 'audio/ogg' } }));
+  await store.act('system', inbound('wamid.media-document', { text: 'Documento recebido', media: { id: '12340003', type: 'document', mimeType: 'application/pdf', filename: 'pedido.pdf' } }));
+  const detail = await store.readConversation(bootstrap.id, conversation.id);
+  assert.equal(detail.messages.filter(message => message.media).length, 3);
+  const attachment = detail.messages.find(message => message.media?.id === photo.id);
+  assert.deepEqual(await store.readMedia(bootstrap.id, conversation.id, attachment.id), photo);
+  const outsider = { id: 'media-outsider', name: 'Outra equipe', email: 'media-other@example.test', role: 'agent', departmentIds: ['recepcao'] };
+  await store.act(bootstrap.id, { type: 'saveUser', user: outsider }, { allowCreateWithId: true });
+  await store.setPasswordChanged(outsider.id);
+  await assert.rejects(store.readMedia(outsider.id, conversation.id, attachment.id), error => error.status === 404);
+  await assert.rejects(store.readMedia(bootstrap.id, conversation.id, photo.id), error => error.status === 404);
+});
+
+test('a choice after 25 hours retains pending media while using current routing and the new inbound response window', async () => {
+  const db = firestoreFixture();
+  let now = Date.now();
+  const store = createStore(db, { now: () => now });
+  await store.init(bootstrap);
+  const media = { id: '990001', type: 'image', mimeType: 'image/jpeg', caption: 'Primeiro exame' };
+  await store.act('system', inbound('wamid.old-intake-photo', { text: 'Imagem recebida: Primeiro exame', media, externalAt: new Date(now).toISOString() }));
+  const flow = (await store.read(bootstrap.id)).flow;
+  await store.act(bootstrap.id, { type: 'saveFlow', flow: {
+    ...flow, welcome: 'Menu atual', fallbackDepartmentId: 'recepcao',
+    options: [{ id: 'current-exams', label: 'Exames atuais', departmentId: 'exames' }],
+  } });
+  now += 25 * 3_600_000;
+  await store.act('system', inbound('wamid.choice-after-25h', { optionId: 'menu-exames', text: 'Escolha do menu antigo', externalAt: new Date(now).toISOString() }));
+  const conversation = (await store.read(bootstrap.id)).conversations[0];
+  const detail = await store.readConversation(bootstrap.id, conversation.id);
+  assert.equal(conversation.departmentId, 'recepcao', 'An expired menu option cannot restore the old routing configuration.');
+  assert.deepEqual(detail.messages.filter(message => message.media).map(message => message.media), [media]);
+  assert.equal(Date.parse(detail.lastInboundAt), now, 'Historical intake does not restore its expired WhatsApp reply window.');
+  assert.deepEqual(db.collectionRows(`${root}/pendingIntake`), []);
+});
+
+test('a fresh menu after 25 hours preserves older pending media and transfers all context to the eventual conversation', async () => {
+  const db = firestoreFixture();
+  let now = Date.now();
+  const store = createStore(db, { now: () => now });
+  await store.init(bootstrap);
+  const media = { id: '990002', type: 'document', mimeType: 'application/pdf', filename: 'pedido.pdf' };
+  await store.act('system', inbound('wamid.old-intake-document', { text: 'Documento recebido', media, externalAt: new Date(now).toISOString() }));
+  const flow = (await store.read(bootstrap.id)).flow;
+  await store.act(bootstrap.id, { type: 'saveFlow', flow: { ...flow, welcome: 'Um novo menu para continuar' } });
+  now += 25 * 3_600_000;
+  await store.act('system', inbound('wamid.new-message-after-25h', { text: 'Voltei para continuar', externalAt: new Date(now).toISOString() }));
+  assert.deepEqual((await store.read(bootstrap.id)).conversations, [], 'Expired intake must start a new menu rather than resume the expired flow.');
+  const pending = db.collectionRows(`${root}/pendingIntake`)[0];
+  assert.deepEqual(pending.previousMessages[0].media, media);
+  assert.equal(pending.storedAt, new Date(now).toISOString());
+  assert.equal(db.collectionRows(`${root}/whatsappOutbox`).length, 2);
+  assert.ok(db.collectionRows(`${root}/whatsappOutbox`).some(job => job.body === 'Um novo menu para continuar'));
+  await store.act('system', inbound('wamid.current-choice', { optionId: 'menu-exames', text: 'Exames atuais', externalAt: new Date(now).toISOString() }));
+  const conversation = (await store.read(bootstrap.id)).conversations[0];
+  const detail = await store.readConversation(bootstrap.id, conversation.id);
+  assert.deepEqual(detail.messages.filter(message => message.from === 'patient').map(message => message.text), ['Documento recebido', 'Voltei para continuar', 'Exames atuais']);
+  assert.equal(detail.messages.filter(message => message.media).length, 1);
+  assert.deepEqual(await store.readMedia(bootstrap.id, conversation.id, detail.messages.find(message => message.media).id), media);
+  assert.deepEqual(db.collectionRows(`${root}/pendingIntake`), []);
+});
+
+test('observe ingests media without menus or outbound replies and activation changes the outbound generation', async () => {
+  const db = firestoreFixture();
+  const store = createStore(db);
+  await store.init(bootstrap);
+  const first = await store.configureChannelMode('active');
+  await store.act('system', inbound('wamid.old-menu'));
+  assert.equal(db.collectionRows(`${root}/whatsappOutbox`)[0].channelGeneration, first.generation);
+  const observed = await store.configureChannelMode('observe');
+  assert.notEqual(observed.generation, first.generation);
+  await store.act('system', inbound('wamid.observe-media', { recipient: '5564900000001', phone: '5564900000001', media: { id: '77771', type: 'audio', mimeType: 'audio/ogg' } }));
+  const state = await store.read(bootstrap.id);
+  const conversation = state.conversations[0];
+  assert.equal(conversation.phone, '5564900000001');
+  assert.ok((await store.readConversation(bootstrap.id, conversation.id)).messages[0].media);
+  assert.equal(db.collectionRows(`${root}/whatsappOutbox`).length, 1, 'Observe must not queue a menu for later replay.');
+  await store.act(bootstrap.id, { type: 'claim', id: conversation.id });
+  await assert.rejects(store.act(bootstrap.id, { type: 'reply', id: conversation.id, text: 'Não enviar' }), error => error.code === 'channel_observe');
+  const active = await store.configureChannelMode('active');
+  assert.notEqual(active.generation, observed.generation);
+  await store.act(bootstrap.id, { type: 'reply', id: conversation.id, text: 'Envio após ativação' });
+  assert.equal(db.collectionRows(`${root}/whatsappOutbox`).find(job => job.kind === 'text').channelGeneration, active.generation);
+});
+
+test('handover ownership is chronological, blocks replies, and never lets inbound delivery regain known lost control', async () => {
+  const db = firestoreFixture();
+  const store = createStore(db);
+  await store.init(bootstrap);
+  await store.act('system', inbound('wamid.owned-in', { optionId: 'menu-exames' }));
+  const conversation = (await store.read(bootstrap.id)).conversations[0];
+  await store.act(bootstrap.id, { type: 'claim', id: conversation.id });
+  const at = Date.now();
+  const event = (owned, offset) => ({ type: 'handover', phone: conversation.phone, owned, externalAt: new Date(at + offset).toISOString() });
+  const before = await store.readConversation(bootstrap.id, conversation.id);
+  const lost = await store.act('system', event(false, 0));
+  const duplicate = await store.act('system', event(false, 0));
+  assert.equal(duplicate.revision, lost.revision);
+  await store.act('system', event(true, -1000));
+  assert.equal((await store.readConversation(bootstrap.id, conversation.id)).threadOwned, false);
+  assert.equal((await store.readConversation(bootstrap.id, conversation.id)).lastInboundAt, before.lastInboundAt);
+  await store.act('system', inbound('wamid.late-normal', { text: 'Mensagem normal após troca' }));
+  await assert.rejects(store.act(bootstrap.id, { type: 'reply', id: conversation.id, text: 'Bloquear' }), error => error.code === 'thread_not_owned');
+  await store.act('system', event(true, 1000));
+  await store.act('system', event(false, 0));
+  assert.equal((await store.readConversation(bootstrap.id, conversation.id)).threadOwned, true);
+  await store.act(bootstrap.id, { type: 'reply', id: conversation.id, text: 'Controle devolvido' });
+  assert.equal(db.collectionRows(`${root}/whatsappOutbox`).length, 1);
+});
+
 async function presenceFixture() {
   const db = firestoreFixture();
   let now = Date.now();

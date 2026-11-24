@@ -109,7 +109,7 @@ function userFacingState(state, whatsappConfigured) {
     audit: can(state, 'viewAudit') ? state.audit : [],
     flow: can(state, 'manageFlow') ? state.flow : { options: [] },
     settings: state.settings,
-    whatsapp: { configured: whatsappConfigured, connected: Boolean(whatsappConfigured && state.whatsappLastInboundAt) },
+    whatsapp: { configured: whatsappConfigured, connected: Boolean(whatsappConfigured && state.whatsappLastInboundAt), mode: state.whatsappChannel?.mode ?? 'active' },
   };
 }
 
@@ -246,7 +246,7 @@ function loginThrottle() {
   };
 }
 
-export function createHospitalServer({ store, accounts, webhook, appOrigin, staticDirectory, ready, wakeOutbox = () => {} }) {
+export function createHospitalServer({ store, accounts, webhook, appOrigin, staticDirectory, ready, wakeOutbox = () => {}, mediaClient }) {
   const origin = new URL(appOrigin);
   const secure = origin.protocol === 'https:';
   const cookieName = secure ? '__Host-ho_session' : 'ho_local_session';
@@ -258,6 +258,7 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
   let revisionUnsubscribe;
   let observedRevision;
   let revisionListenerHealthy = false;
+  let mediaDownloads = 0;
 
   function setCookie(res, value, maxAge) {
     res.setHeader('Set-Cookie', `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
@@ -362,7 +363,7 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     if (secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     const url = new URL(req.url, origin);
     const { pathname } = url;
@@ -417,6 +418,47 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
       return sendJson(res, 200, { state });
     }
     if (profile.mustChangePassword) throw new HttpError(403, 'Altere a senha inicial para acessar o painel.');
+    const mediaRoute = /^\/api\/conversations\/([^/]+)\/messages\/([^/]+)\/media$/.exec(pathname);
+    if (mediaRoute) {
+      if (req.method !== 'GET') throw new HttpError(405, 'Método não permitido.');
+      const media = await store.readMedia(profile.id, id(decodeURIComponent(mediaRoute[1])), id(decodeURIComponent(mediaRoute[2])), { sessionId: profile.sessionId });
+      if (!mediaClient) throw new HttpError(503, 'O canal de anexos ainda não está disponível.');
+      if (mediaDownloads >= 4) throw new HttpError(429, 'Aguarde a conclusão dos downloads em andamento.');
+      const controller = new AbortController();
+      const aborted = () => controller.abort();
+      res.once('close', aborted);
+      mediaDownloads++;
+      let file;
+      try { file = await mediaClient.getMedia(media, { signal: controller.signal }); }
+      finally { mediaDownloads--; res.removeListener('close', aborted); }
+      if (res.destroyed) return;
+      const extension = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/wav': 'wav', 'audio/amr': 'amr', 'audio/webm': 'webm', 'audio/flac': 'flac', 'application/pdf': 'pdf' }[media.mimeType] || 'bin';
+      const filename = (media.filename || `anexo-${media.type}.${extension}`).replace(/[\\/\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '_').slice(0, 240).toWellFormed();
+      const fallback = filename.replace(/[^\x20-\x7e]|["\\]/g, '_');
+      const encoded = encodeURIComponent(filename).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
+      const disposition = file.inline && url.searchParams.get('download') !== '1' ? 'inline' : 'attachment';
+      const headers = {
+        'Content-Type': file.mimeType, 'Cache-Control': 'private, no-store',
+        'Content-Disposition': `${disposition}; filename="${fallback}"; filename*=UTF-8''${encoded}`,
+        'Content-Security-Policy': "default-src 'none'; sandbox", 'Accept-Ranges': 'bytes',
+      };
+      let bytes = file.data;
+      let status = 200;
+      if (req.headers.range) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
+        const start = match?.[1] ? Number(match[1]) : match?.[2] ? Math.max(bytes.length - Number(match[2]), 0) : NaN;
+        const end = match?.[1] && match[2] ? Math.min(Number(match[2]), bytes.length - 1) : bytes.length - 1;
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start > end || start >= bytes.length) {
+          res.writeHead(416, { ...headers, 'Content-Range': `bytes */${bytes.length}` });
+          return res.end();
+        }
+        headers['Content-Range'] = `bytes ${start}-${end}/${bytes.length}`;
+        bytes = bytes.subarray(start, end + 1);
+        status = 206;
+      }
+      res.writeHead(status, { ...headers, 'Content-Length': bytes.length });
+      return res.end(bytes);
+    }
     if (req.method === 'POST' && pathname === '/api/profile/photo') {
       const { data } = await jsonBody(req, 170 * 1024);
       await store.setProfilePhoto(profile.id, profilePhoto(data));

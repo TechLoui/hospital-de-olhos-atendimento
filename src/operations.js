@@ -165,6 +165,8 @@ function receive(state, action, at, whatsapp) {
   if (!whatsapp && phone && (digits.length < 10 || digits.length > 15)) fail('Informe um número de telefone válido.');
   if (!department) fail('Selecione um departamento ativo.');
   const message = { text: clean(action.text) || 'Olá, gostaria de atendimento.', from: 'patient', at: whatsapp?.at ?? at };
+  if (whatsapp?.media) message.media = structuredClone(whatsapp.media);
+  const firstMessages = whatsapp?.firstMessages ?? (whatsapp?.firstMessage ? [whatsapp.firstMessage] : []);
   const existing = whatsapp
     ? state.conversations.find((item) => item.id === whatsapp.existingConversationId && item.status !== 'closed')
     : digits && state.conversations.find((item) => item.status !== 'closed' && item.phone?.replace(/\D/g, '') === digits);
@@ -178,9 +180,9 @@ function receive(state, action, at, whatsapp) {
   } else {
     state.conversations.unshift({
       id: uid(), name, phone, departmentId: department.id, agentId: null, status: 'queued',
-      createdAt: whatsapp?.firstMessage?.at ?? message.at, queuedAt: at, assignedAt: null,
+      createdAt: firstMessages[0]?.at ?? message.at, queuedAt: at, assignedAt: null,
       firstResponseAt: null, closedAt: null, categoryId: null, notes: '',
-      messages: whatsapp?.firstMessage ? [whatsapp.firstMessage, message] : [message],
+      messages: [...firstMessages, message],
       ...(whatsapp ? { channel: 'whatsapp', recipient: whatsapp.recipient, lastInboundAt: message.at } : {}),
     });
     record(state, `${name}: entrou na fila de ${department.name}.`, at, 'system');

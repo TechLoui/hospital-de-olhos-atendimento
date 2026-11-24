@@ -62,6 +62,7 @@ test('normalizes unique inbound events and requires the configured WABA and numb
     messages: [{ id: 'wamid.intake', from: userId, phone: null, userId, name: 'Carla', type: 'interactive', optionId: 'exames', at, text: 'Exames' }],
     statuses: [{ id: 'wamid.outbound', to: userId, phone, userId, status: 'failed', at, callbackData: 'job-id', errors: [{ code: 131047 }] }],
     echoes: [],
+    handovers: [],
   });
   assert.throws(() => parseWebhook(Buffer.from('x'), account), SyntaxError);
   assert.throws(() => parseWebhook(raw, { ...account, phoneNumberId: '' }), TypeError);

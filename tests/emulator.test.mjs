@@ -44,7 +44,7 @@ function webhookBody(message, name = 'Contato de teste', statuses = []) {
 
 async function watchState(origin, cookie) {
   const controller = new AbortController();
-  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(25_000)]);
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(90_000)]);
   const response = await fetch(origin + '/api/events', { headers: { Cookie: cookie }, signal });
   assert.equal(response.status, 200);
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -72,7 +72,7 @@ async function watchState(origin, cookie) {
 }
 
 test('Firebase emulators exercise signed intake, concurrent sessions, queue capacity, and profile updates', {
-  skip: !enabled, timeout: 60_000,
+  skip: !enabled, timeout: 120_000,
 }, async (context) => {
   assert.match(process.env.FIREBASE_AUTH_EMULATOR_HOST ?? '', local);
   assert.match(process.env.FIRESTORE_EMULATOR_HOST ?? '', local);
@@ -104,6 +104,7 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   assert.equal((await store.getUser(admin.uid))?.role, 'admin', 'Use um projeto de emulador dedicado a este teste.');
   const accounts = createAccounts(auth, store);
   const sends = [];
+  let mediaDownloads = 0;
   const sentEvents = new EventEmitter();
   const fakeSend = (kind) => async (to, content, { callbackData }) => {
     const id = 'wamid.qa-' + callbackData;
@@ -151,6 +152,11 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
     store: httpStore, accounts, webhook, appOrigin: origin,
     staticDirectory: fileURLToPath(new URL('../dist/', import.meta.url)),
     wakeOutbox: () => outbox.wake(),
+    mediaClient: { async getMedia(media) {
+      assert.equal(media.id, '9000000001');
+      mediaDownloads++;
+      return { data: Buffer.from('%PDF local emulator fixture'), mimeType: 'application/octet-stream', inline: false };
+    } },
   });
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
@@ -456,5 +462,42 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   const afterLastLogout = (await request('/api/state', { cookie: adminCookie })).state.conversations.find(item => item.phone === phoneSix);
   assert.equal(afterLastLogout.status, 'queued');
   assert.deepEqual((await manualRef.get()).data(), originalClaim);
+  const jobsBeforeObserve = (await meta.collection('whatsappOutbox').get()).size;
+  await store.configureChannelMode('observe');
+  const mediaPhone = '5567' + run.slice(-9);
+  const inboundMedia = webhookBody({ id: 'wamid.document-' + run, from: mediaPhone, timestamp, type: 'document', document: {
+    id: '9000000001', mime_type: 'application/pdf', filename: 'pedido.pdf', caption: 'Pedido de exame',
+  } }, 'Contato com anexo');
+  await send(inboundMedia);
+  await send(inboundMedia);
+  const observedMedia = (await request('/api/state', { cookie: adminCookie })).state;
+  assert.equal(observedMedia.whatsapp.mode, 'observe');
+  const mediaTicket = observedMedia.conversations.find(item => item.phone === mediaPhone);
+  const mediaHistory = (await request('/api/conversations/' + mediaTicket.id, { cookie: adminCookie })).conversation;
+  const mediaMessage = mediaHistory.messages.find(message => message.media);
+  assert.equal(mediaHistory.messages.filter(message => message.media).length, 1);
+  assert.equal(mediaMessage.media.id, '9000000001');
+  const attachmentPath = `/api/conversations/${mediaTicket.id}/messages/${mediaMessage.id}/media`;
+  await request(attachmentPath, { cookie: second.cookie, status: 404 });
+  assert.equal(mediaDownloads, 0);
+  const attachment = await fetch(origin + attachmentPath, { headers: { Cookie: adminCookie } });
+  assert.equal(attachment.status, 200);
+  assert.match(attachment.headers.get('content-disposition'), /^attachment;/);
+  assert.equal(await attachment.text(), '%PDF local emulator fixture');
+  assert.equal(mediaDownloads, 1);
+  assert.equal((await meta.collection('whatsappOutbox').get()).size, jobsBeforeObserve, 'Observe cannot create menus for future replay.');
+  await action(adminCookie, { type: 'claim', id: mediaTicket.id });
+  await action(adminCookie, { type: 'reply', id: mediaTicket.id, text: 'Bloqueado em observação' }, 409);
+  await store.configureChannelMode('active');
+  const handover = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ id: provider.wabaId, changes: [{
+    field: 'messaging_handovers', value: { messaging_product: 'whatsapp',
+      recipient: { phone_number_id: provider.phoneNumberId }, sender: { phone_number: mediaPhone },
+      timestamp, type: 'control_taken', control_taken: { previous_owner_role: 'customer_service', new_owner_role: 'escalation' },
+    },
+  }] }] });
+  await send(handover);
+  const blocked = (await request('/api/conversations/' + mediaTicket.id, { cookie: adminCookie })).conversation;
+  assert.equal(blocked.threadOwned, false);
+  await action(adminCookie, { type: 'reply', id: mediaTicket.id, text: 'Bloqueado por outro provedor' }, 409);
   await request('/api/state', { status: 401 });
 });

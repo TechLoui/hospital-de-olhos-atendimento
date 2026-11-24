@@ -25,6 +25,12 @@ export function createWebhook(store, outbox, config) {
     } catch {
       throw new HttpError(400, 'Evento do WhatsApp inválido.');
     }
+    for (const handover of events.handovers) {
+      await store.act('system', {
+        type: 'handover', phone: handover.phone, owned: handover.owned,
+        externalAt: handover.at, externalMessageId: handover.id,
+      });
+    }
     for (const message of events.messages) {
       await store.act('system', {
         type: 'receive',
@@ -35,6 +41,7 @@ export function createWebhook(store, outbox, config) {
         optionId: message.optionId,
         externalAt: message.at,
         externalMessageId: message.id,
+        ...(message.media && { media: message.media }),
       });
       outbox.wake?.();
     }
@@ -72,6 +79,12 @@ export function readWhatsAppConfig(env) {
   return config;
 }
 
+export function readChannelMode(env) {
+  const mode = env.META_CHANNEL_MODE || 'active';
+  if (!['active', 'observe'].includes(mode)) throw new Error('META_CHANNEL_MODE deve ser active ou observe.');
+  return mode;
+}
+
 export function start(env = process.env) {
   const port = Number(env.PORT || 4174);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT inválida.');
@@ -82,10 +95,12 @@ export function start(env = process.env) {
   if (origin.origin !== appOrigin || origin.username || origin.password) throw new Error('APP_ORIGIN deve conter somente esquema, host e porta.');
 
   const whatsapp = readWhatsAppConfig(env);
+  const channelMode = readChannelMode(env);
   const { auth, db } = connectFirebase(env);
   const store = createStore(db);
   const accounts = createAccounts(auth, store, env);
-  const outbox = whatsapp ? createOutbox(db, createWhatsAppClient(whatsapp)) : null;
+  const mediaClient = whatsapp ? createWhatsAppClient(whatsapp) : undefined;
+  const outbox = whatsapp ? createOutbox(db, mediaClient) : null;
   const webhook = whatsapp ? createWebhook(store, outbox, whatsapp) : undefined;
   const server = createHospitalServer({
     store,
@@ -95,13 +110,24 @@ export function start(env = process.env) {
     staticDirectory: fileURLToPath(new URL('../dist/', import.meta.url)),
     ready: async () => (await db.doc('hospitalOperations/main').get()).exists,
     wakeOutbox: () => outbox?.wake(),
+    mediaClient,
   });
   const host = local && !env.RAILWAY_ENVIRONMENT ? '127.0.0.1' : '0.0.0.0';
-  server.listen(port, host, () => {
-    console.log(`Central de atendimento em ${appOrigin}`);
-    outbox?.start();
+  let stopping = false;
+  void store.configureChannelMode(channelMode).then(() => {
+    if (stopping) return;
+    server.listen(port, host, () => {
+      console.log(`Central de atendimento em ${appOrigin}`);
+      if (channelMode === 'active') outbox?.start();
+    });
+  }).catch(error => {
+    console.error('Falha ao configurar o canal do WhatsApp.', error.code ?? error.name);
+    server.stopStreams();
+    process.exitCode = 1;
+    void db.terminate();
   });
   const stop = () => {
+    stopping = true;
     outbox?.stop();
     server.stopStreams();
     server.close();

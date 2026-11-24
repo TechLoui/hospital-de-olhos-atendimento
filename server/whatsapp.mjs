@@ -10,6 +10,25 @@ const mediaLabels = {
   document: 'Documento recebido', sticker: 'Figurinha recebida', location: 'Localização recebida',
   contacts: 'Contato compartilhado',
 };
+const mediaTypes = new Set(['image', 'audio', 'document', 'video', 'sticker']);
+export const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
+
+function mimeType(value) {
+  const mime = trimmed(value).split(';')[0].trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/.test(mime) ? mime : 'application/octet-stream';
+}
+
+export function normalizeInboundMedia(value, type = value?.type) {
+  if (!mediaTypes.has(type) || typeof value?.id !== 'string' || !digits.test(value.id)) return null;
+  const caption = trimmed(value.caption).slice(0, 4096);
+  const filename = trimmed(value.filename).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').slice(0, 240).toWellFormed();
+  const sha256 = trimmed(value.sha256);
+  return {
+    id: value.id, type, mimeType: mimeType(value.mime_type ?? value.mimeType),
+    ...(caption && { caption }), ...(filename && { filename }),
+    ...(/^(?:[a-fA-F0-9]{64}|[A-Za-z0-9+/]{43}=)$/.test(sha256) && { sha256 }),
+  };
+}
 
 function list(value) {
   return Array.isArray(value) ? value : [];
@@ -86,7 +105,8 @@ function normalizeMessage(message, contacts) {
     text = caption ? `${mediaLabels[type]}: ${caption}` : mediaLabels[type];
   }
   if (type === 'text' && !text) return null;
-  return { id, from, phone, userId, name, at, type, text: text || 'Mensagem recebida pelo WhatsApp', optionId };
+  const media = normalizeInboundMedia(message[type], type);
+  return { id, from, phone, userId, name, at, type, text: text || 'Mensagem recebida pelo WhatsApp', optionId, ...(media && { media }) };
 }
 
 function normalizeStatus(event) {
@@ -125,11 +145,25 @@ export function parseWebhook(rawBody, { wabaId, phoneNumberId } = {}) {
   const messages = new Map();
   const statuses = new Map();
   const echoes = new Map();
-  if (payload?.object !== 'whatsapp_business_account') return { messages: [], statuses: [], echoes: [] };
+  const handovers = new Map();
+  if (payload?.object !== 'whatsapp_business_account') return { messages: [], statuses: [], echoes: [], handovers: [] };
   for (const entry of list(payload.entry)) {
     if (entry?.id !== wabaId) continue;
     for (const change of list(entry.changes)) {
       const value = change?.value;
+      if (change.field === 'messaging_handovers') {
+        const type = value?.type;
+        const phone = parsePhone(value?.sender?.phone_number);
+        const at = unixTime(value?.timestamp);
+        const roles = value?.[type];
+        if (value?.messaging_product === 'whatsapp' && value?.recipient?.phone_number_id === phoneNumberId
+          && ['control_passed', 'control_taken'].includes(type) && phone && at
+          && /^[a-z_]{1,64}$/.test(roles?.previous_owner_role ?? '') && /^[a-z_]{1,64}$/.test(roles?.new_owner_role ?? '')) {
+          const id = 'handover:' + createHash('sha256').update(JSON.stringify([phone, type, at, roles.previous_owner_role, roles.new_owner_role])).digest('hex');
+          handovers.set(id, { id, phone, type, at, owned: type === 'control_passed' });
+        }
+        continue;
+      }
       if (value?.messaging_product !== 'whatsapp' ||
           value?.metadata?.phone_number_id !== phoneNumberId) continue;
       if (change.field === 'smb_message_echoes') {
@@ -156,6 +190,7 @@ export function parseWebhook(rawBody, { wabaId, phoneNumberId } = {}) {
     messages: [...messages.values()].sort(ascending),
     statuses: [...statuses.values()].sort(ascending),
     echoes: [...echoes.values()].sort(ascending),
+    handovers: [...handovers.values()].sort(ascending),
   };
 }
 
@@ -210,19 +245,146 @@ export class WhatsAppSendError extends Error {
   }
 }
 
+export class WhatsAppMediaError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.name = 'WhatsAppMediaError';
+    this.status = status;
+  }
+}
+
+function downloadUrl(value, base) {
+  let url;
+  try { url = new URL(value, base); } catch { throw new WhatsAppMediaError(502, 'Destino de anexo inválido.'); }
+  // Download URLs are fetched only from Meta's media host, never webhook URLs or
+  // caller input. Redirects are checked before the Bearer header can be forwarded.
+  if (url.protocol !== 'https:' || url.hostname !== 'lookaside.fbsbx.com' || (url.port && url.port !== '443')
+    || url.username || url.password || url.hash) throw new WhatsAppMediaError(502, 'Destino de anexo não autorizado.');
+  return url;
+}
+
+async function mediaBytes(response, limit, signal, oversizedStatus = 413) {
+  const tooLarge = () => new WhatsAppMediaError(oversizedStatus, 'Este arquivo ultrapassa o limite de 20 MB.');
+  const announced = response.headers.get('content-length');
+  if (announced !== null && (!/^\d+$/.test(announced) || Number(announced) > limit)) {
+    await response.body?.cancel();
+    throw tooLarge();
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new WhatsAppMediaError(502, 'A Meta não retornou o conteúdo do anexo.');
+  let abort;
+  const aborted = new Promise((_, reject) => {
+    abort = () => {
+      void reader.cancel().catch(() => {});
+      reject(new WhatsAppMediaError(504, 'A consulta do anexo excedeu o tempo limite.'));
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+  });
+  try {
+    return await Promise.race([aborted, (async () => {
+      const chunks = [];
+      let total = 0;
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > limit) { await reader.cancel(); throw tooLarge(); }
+        chunks.push(Buffer.from(value));
+      }
+      return Buffer.concat(chunks, total);
+    })()]);
+  } finally { signal.removeEventListener('abort', abort); }
+}
+
+function safeInline(media, mime, bytes) {
+  const starts = value => bytes.subarray(0, value.length).equals(Buffer.from(value));
+  if (media.type === 'image' || media.type === 'sticker') {
+    return (mime === 'image/jpeg' && starts([255, 216, 255]))
+      || (mime === 'image/png' && starts([137, 80, 78, 71, 13, 10, 26, 10]))
+      || (mime === 'image/webp' && starts('RIFF') && bytes.toString('ascii', 8, 12) === 'WEBP')
+      || (mime === 'image/gif' && (starts('GIF87a') || starts('GIF89a')));
+  }
+  if (media.type !== 'audio') return false;
+  return (mime === 'audio/ogg' && starts('OggS')) || (mime === 'audio/flac' && starts('fLaC'))
+    || (mime === 'audio/amr' && starts('#!AMR')) || (mime === 'audio/wav' && starts('RIFF') && bytes.toString('ascii', 8, 12) === 'WAVE')
+    || (mime === 'audio/mp4' && bytes.toString('ascii', 4, 8) === 'ftyp')
+    || (mime === 'audio/webm' && starts([26, 69, 223, 163]))
+    || (mime === 'audio/mpeg' && (starts('ID3') || (bytes[0] === 255 && (bytes[1] & 224) === 224)))
+    || (mime === 'audio/aac' && bytes[0] === 255 && (bytes[1] & 240) === 240);
+}
+
 /** The version and token come from server config. Successful Graph responses acknowledge
  * acceptance only; sent/delivered/read are learned from webhooks. */
 export function createWhatsAppClient({
-  phoneNumberId, accessToken, apiVersion, timeoutMs = 10_000, fetchImpl = globalThis.fetch,
+  phoneNumberId, accessToken, apiVersion, timeoutMs = 10_000, mediaTimeoutMs = 20_000, fetchImpl = globalThis.fetch,
 } = {}) {
   if (typeof phoneNumberId !== 'string' || !digits.test(phoneNumberId) ||
       typeof apiVersion !== 'string' || !/^v\d{1,3}\.\d{1,2}$/.test(apiVersion) ||
       typeof accessToken !== 'string' || !/^[\x21-\x7E]+$/.test(accessToken) ||
       !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000 ||
+      !Number.isInteger(mediaTimeoutMs) || mediaTimeoutMs < 1 || mediaTimeoutMs > 120_000 ||
       typeof fetchImpl !== 'function') {
     throw new TypeError('Configure o ID do número, o token de acesso e a versão da Graph API.');
   }
   const endpoint = `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`;
+
+  async function getMedia(input, { signal: callerSignal } = {}) {
+    const media = normalizeInboundMedia(input);
+    if (!media) throw new WhatsAppMediaError(404, 'Anexo indisponível.');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), mediaTimeoutMs);
+    const signal = callerSignal ? AbortSignal.any([controller.signal, callerSignal]) : controller.signal;
+    const options = { method: 'GET', redirect: 'manual', headers: { Authorization: `Bearer ${accessToken}` }, signal };
+    const check = async response => {
+      if (response.status === 404 || response.status === 410) {
+        await response.body?.cancel();
+        throw new WhatsAppMediaError(410, 'Este anexo não está mais disponível na Meta.');
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new WhatsAppMediaError(502, 'Não foi possível consultar o anexo na Meta.');
+      }
+      return response;
+    };
+    try {
+      const metadataResponse = await check(await fetchImpl(`https://graph.facebook.com/${apiVersion}/${media.id}?phone_number_id=${phoneNumberId}`, options));
+      let metadata;
+      try { metadata = JSON.parse((await mediaBytes(metadataResponse, 64 * 1024, signal, 502)).toString('utf8')); }
+      catch (error) { if (error instanceof WhatsAppMediaError) throw error; throw new WhatsAppMediaError(502, 'Metadados do anexo inválidos.'); }
+      if (metadata?.id !== media.id || (metadata.messaging_product && metadata.messaging_product !== 'whatsapp')) {
+        throw new WhatsAppMediaError(502, 'Metadados do anexo inválidos.');
+      }
+      const size = Number(metadata.file_size);
+      if (!Number.isSafeInteger(size) || size < 1) throw new WhatsAppMediaError(502, 'Tamanho do anexo inválido.');
+      if (size > MAX_MEDIA_BYTES) throw new WhatsAppMediaError(413, 'Este arquivo ultrapassa o limite de 20 MB.');
+      let url = downloadUrl(metadata.url);
+      let response;
+      for (let redirects = 0; ; redirects++) {
+        response = await fetchImpl(url.href, options);
+        if (![301, 302, 303, 307, 308].includes(response.status)) break;
+        const location = response.headers.get('location');
+        await response.body?.cancel();
+        if (!location || redirects >= 2) throw new WhatsAppMediaError(502, 'Redirecionamento do anexo recusado.');
+        url = downloadUrl(location, url);
+      }
+      await check(response);
+      const data = await mediaBytes(response, MAX_MEDIA_BYTES, signal);
+      if (!data.length || data.length !== size) throw new WhatsAppMediaError(502, 'O anexo retornado está incompleto.');
+      const expected = metadata.sha256 || media.sha256;
+      if (expected && /^(?:[a-fA-F0-9]{64}|[A-Za-z0-9+/]{43}=)$/.test(expected)) {
+        const hash = Buffer.from(expected, expected.length === 64 ? 'hex' : 'base64');
+        if (!createHash('sha256').update(data).digest().equals(hash)) throw new WhatsAppMediaError(502, 'Não foi possível conferir a integridade do anexo.');
+      }
+      const mime = mimeType(metadata.mime_type);
+      const headerMime = mimeType(response.headers.get('content-type'));
+      const inline = (headerMime === mime || headerMime === 'application/octet-stream') && safeInline(media, mime, data);
+      return { data, mimeType: inline ? mime : 'application/octet-stream', inline };
+    } catch (error) {
+      if (error instanceof WhatsAppMediaError) throw error;
+      throw new WhatsAppMediaError(signal.aborted ? 504 : 502, 'Não foi possível obter o anexo na Meta.');
+    } finally { clearTimeout(timer); }
+  }
 
   async function send(to, message, { replyTo, callbackData } = {}) {
     const payload = {
@@ -271,6 +433,7 @@ export function createWhatsAppClient({
   }
 
   return {
+    getMedia,
     sendText(to, text, options) {
       return send(to, { type: 'text', text: { body: requireText(text, 4096, 'A mensagem'), preview_url: false } }, options);
     },
