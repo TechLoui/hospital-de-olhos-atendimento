@@ -4,12 +4,13 @@ Registro de configuração atualizado em 24/11/2026 com os dados informados pelo
 
 | Dado | Valor |
 | --- | --- |
-| Número em uso no WhatsApp Business | +55 64 99974-8080 |
-| Número no formato internacional | `5564999748080` |
+| Número informado pelo hospital | +55 64 99974-8080 |
+| Número informado no formato internacional | `5564999748080` |
+| Número exibido no WhatsApp Manager, com oito dígitos locais | +55 64 9974-8080 |
 | Portfólio empresarial / Business ID | `511676134020206` |
-| WABA ID informado para o hospital, com vínculo à API ainda não confirmado | `4410011432650335` |
+| WABA ID informado para o hospital, com vínculo ao novo aplicativo ainda não confirmado | `4410011432650335` |
 | App ID | `1650797566794445` |
-| Phone Number ID | Pendente de obtenção pelo cadastro oficial |
+| Phone Number ID do hospital | Pendente de identificação e confirmação nos ativos existentes |
 
 O aplicativo **Hospital de Olhos Rio Verde** foi criado após a verificação da sessão na Meta. O cadastro pode ser consultado no [painel do aplicativo](https://developers.facebook.com/apps/1650797566794445/dashboard/?business_id=511676134020206).
 
@@ -24,20 +25,47 @@ Os recursos exibidos na configuração da API pertencem ao ambiente de teste.
 | Dado | Valor observado |
 | --- | --- |
 | Número de teste | +1 (555) 141-6180 |
+| WhatsApp Account / WAAC ID de teste | `1473734088065047` |
 | Phone Number ID de teste | `1422977390903610` |
 | Messaging Account / WABA ID de teste | `1161776269727069` |
 | Versão Graph no exemplo cURL do painel | `v25.0` |
 | Modelo de mensagem selecionado | `hello_world` |
 | Idioma do modelo | `en_US` |
-| Token de acesso | Gerado com acesso somente à conta de teste e salvo na configuração local ignorada pelo Git |
-| Destinatário de teste | Celular autorizado; verificação por código do WhatsApp pendente |
-| Envio de mensagens | Nenhuma mensagem enviada |
+| Token de acesso | `SYSTEM_USER` válido, armazenado na configuração local ignorada pelo Git |
+| Destinatário de teste | Celular autorizado e verificado, omitido deste registro |
+| Envio de mensagens | Uma mensagem `hello_world` enviada pelo número de teste |
+| Status observados na Meta | Enviada → Entregue → Entregue |
+| Confirmação de leitura | Não observada |
 | Publicação do aplicativo | Pendente |
 | Webhook HTTPS público | Ainda não configurado |
 
-A versão `v25.0` registra o exemplo apresentado no painel. A versão usada pelo servidor deve ser conferida na configuração do aplicativo. O WABA de teste `1161776269727069` e o Phone Number ID de teste `1422977390903610` identificam o número de teste da Meta. O número real do hospital continua aguardando o cadastro de coexistência e seu próprio Phone Number ID.
+A versão `v25.0` registra o exemplo apresentado no painel. A versão usada pelo servidor deve ser conferida na configuração do aplicativo. O WABA de teste `1161776269727069` e o Phone Number ID de teste `1422977390903610` identificam o número de teste da Meta. A ligação dos ativos reais do hospital ao novo aplicativo continua pendente de confirmação.
 
-A autorização do token selecionou apenas **Test Messaging Account** e as permissões de gerenciamento da conta e de mensagens. Os Termos de Tecnologia apresentados ao concluir essa autorização foram aceitos após confirmação da pessoa responsável. O token e o telefone particular do destinatário estão em `.env.meta-test.credentials`, ignorado pelo Git. Esse arquivo contém as credenciais de envio de teste; não é a configuração completa do servidor, pois o App Secret e o webhook ainda estão pendentes. Não copiar seus valores para a documentação, capturas de tela ou logs.
+A mensagem de teste teve entrega confirmada pela Meta. Os tokens `USER` originais e substitutos foram revogados por `DELETE /me/permissions`, com invalidação de cada um confirmada pelo erro OAuth `190`. Um token substituto com acesso mais amplo foi usado somente para consultar seus metadados e revogá-lo.
+
+A Meta documenta que tokens `USER` herdam o acesso do usuário aos ativos empresariais. Para o ambiente de teste, a pessoa responsável autorizou a criação de um usuário de sistema **Employee**, acesso somente ao aplicativo e aos ativos de teste e um token com validade máxima de 60 dias. [Tipos de token e acesso aos ativos](https://developers.facebook.com/documentation/facebook-login/facebook-login-for-business#comparison).
+
+O usuário **CentralAtendimentoTestes** foi criado e as atribuições abaixo persistiram após recarregar o painel.
+
+| Dado | Valor confirmado |
+| --- | --- |
+| Tipo do usuário de sistema | Employee |
+| ID do usuário no Business Manager | `61596737737859` |
+| ID retornado por `/me`, com escopo do aplicativo | `122101747395557924` |
+| Nome retornado pela API | `CentralAtendimentoTestes` |
+| Aplicativo atribuído | `1650797566794445`, controle total de gerenciamento do aplicativo |
+| WhatsApp Account de teste atribuída | `1473734088065047`, acesso parcial para visualização do número e Mensagens |
+| Messaging Account de teste atribuída | `1161776269727069`, controle total |
+| Tipo e aplicativo do token em `debug_token` | `SYSTEM_USER`, aplicativo `1650797566794445`, válido |
+| Permissões do token | `whatsapp_business_management`, `whatsapp_business_messaging` e `public_profile` incluída automaticamente pela Meta |
+| Validade selecionada | 60 dias |
+| Expiração retornada pela API, em UTC | `2027-01-23T18:03:44Z` |
+
+O ID do Business Manager e o ID de `/me` identificam o usuário nos respectivos escopos. Os metadados desse token `SYSTEM_USER` não retornaram `granular_scopes.target_ids`. A atribuição exclusiva dos três ativos foi conferida no painel. A consulta `phone_numbers` da conta de teste retornou HTTP 200 com somente o Phone Number ID `1422977390903610`. As consultas às contas reais `4410011432650335` e `1255458446803769` foram negadas com HTTP 400 e código Graph `100`.
+
+O arquivo local `.env.meta-test.credentials`, ignorado pelo Git, contém o novo token `SYSTEM_USER`, os metadados de teste e o destinatário autorizado. As chaves antigas de tokens `USER` foram removidas. O arquivo temporário `.env.meta-token-audit` foi removido. O App Secret e o webhook público continuam pendentes de configuração.
+
+Ao conferir telas com credenciais, use texto visível sem URLs e comprovantes recortados que omitam segredos. URLs do Postman com o parâmetro `env[]` podem conter o token codificado em base64. Um dump completo do DOM pode revelar esse valor mesmo que o campo de token tenha sido ocultado.
 
 Para publicar o aplicativo, completar os itens exigidos no painel, incluindo ícone, URL pública da política de privacidade e instruções ou callback de exclusão de dados. A documentação do caso de uso WhatsApp orienta revisar os requisitos e concluir em **Publicar**. Eventuais exigências de App Review dependem do acesso solicitado e devem ser verificadas no próprio aplicativo. [Requisitos de publicação da Meta](https://developers.facebook.com/documentation/development/create-an-app/whatsapp-use-case#publish).
 
@@ -45,13 +73,15 @@ Para publicar o aplicativo, completar os itens exigidos no painel, incluindo íc
 
 O caminho previsto é a coexistência: WhatsApp Business no celular e Cloud API no mesmo número. A [documentação oficial da Meta](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users/) exige que a integração de Embedded Signup seja oferecida por um **Tech Provider ou Solution Partner**. A criação de um app comum, isoladamente, não comprova acesso a esse fluxo nem a elegibilidade do número.
 
-Antes de conectar o número em uso:
+A consulta ao WhatsApp Manager mostrou **Hospital de Olhos Rio Verde**, o número exibido **+55 64 9974-8080**, status **Conectado** e **um parceiro**. Esse número exibido e o número de nove dígitos informado pelo hospital são observações distintas que precisam ser conciliadas nos ativos da Meta. A consulta ainda não confirmou o Phone Number ID nem a ligação com o aplicativo `1650797566794445`.
 
-1. A criação do aplicativo foi concluída após a verificação da sessão. O caso de uso WhatsApp está configurado para testes e os termos foram aceitos. O vínculo do número real segue pendente. Na sessão consultada, o portfólio “Hospital de Olhos Rio Verde” aparece como não verificado.
-2. Definir o Tech Provider/Solution Partner que oferecerá o Embedded Signup e concluir seus requisitos. Usar uma versão atualmente suportada do cadastro, conforme a documentação da Meta.
+Antes de alterar a integração do número em uso:
+
+1. Conferir o número canônico, o WABA, o Phone Number ID, o parceiro atual e os aplicativos já vinculados. A criação do aplicativo e a configuração de teste estão concluídas. Na sessão consultada, o portfólio “Hospital de Olhos Rio Verde” aparece como não verificado.
+2. Confirmar as permissões e a situação da integração atual com o parceiro. Se for necessário um novo Embedded Signup, definir o Tech Provider/Solution Partner responsável e usar uma versão atualmente suportada do cadastro.
 3. Disponibilizar o servidor em uma URL HTTPS que a Meta consiga alcançar. A prévia estática do Sites não executa o webhook; o endereço local também não recebe chamadas da Meta.
-4. Entrar no cadastro oficial com a opção de conectar a conta existente do WhatsApp Business. A pessoa com o celular confirma a conexão pelo método apresentado pela Meta. Não excluir a conta atual para tentar liberar o número.
-5. Conferir o WABA retornado e obter o Phone Number ID e as credenciais do app. No fluxo de coexistência, a Meta orienta pular o registro convencional do número, pois ele já está registrado.
+4. Se a conferência indicar necessidade de cadastro, usar a opção oficial de conectar a conta existente do WhatsApp Business. A pessoa com o celular confirma a conexão pelo método apresentado pela Meta.
+5. Confirmar os IDs e as credenciais correspondentes à integração escolhida. No fluxo de coexistência, a Meta orienta pular o registro convencional do número, pois ele já está registrado.
 
 ## Servidor
 
