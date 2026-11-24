@@ -1,6 +1,6 @@
 # Conexão do WhatsApp do hospital
 
-Registro de configuração atualizado em 24/11/2026 com os dados informados pelo hospital. Os identificadores ainda precisam ser conferidos na Meta durante o cadastro; não representam uma conexão ativa.
+Registro de configuração atualizado em 24/11/2026 com os dados informados pelo hospital e o App ID confirmado no painel da Meta. O vínculo do número e os demais dados de cadastro ainda aguardam confirmação.
 
 | Dado | Valor |
 | --- | --- |
@@ -8,8 +8,12 @@ Registro de configuração atualizado em 24/11/2026 com os dados informados pelo
 | Número no formato internacional | `5564999748080` |
 | Portfólio empresarial / Business ID | `511676134020206` |
 | WABA ID informado | `4410011432650335` |
-| App ID | Pendente de criação |
+| App ID | `1650797566794445` |
 | Phone Number ID | Pendente de obtenção pelo cadastro oficial |
+
+O aplicativo **Hospital de Olhos Rio Verde** foi criado após a verificação da sessão na Meta. O cadastro pode ser consultado no [painel do aplicativo](https://developers.facebook.com/apps/1650797566794445/dashboard/?business_id=511676134020206).
+
+O app ainda não está publicado. A tela de configuração da produção exige aceitar os [Termos da Plataforma do WhatsApp Business](https://www.facebook.com/legal/Meta-Terms-for-WhatsApp-Business-Platform) e os [Termos da Cloud API](https://www.facebook.com/legal/Meta-Hosting-Terms-Cloud-API) antes de habilitar o ambiente com número de teste. Esse cadastro de teste não conecta o telefone real do hospital.
 
 O número de telefone não substitui o Phone Number ID. O ID retornado pelo fluxo de cadastro deve ser conferido antes de preencher a configuração do servidor. Senhas, tokens, App Secret e códigos de confirmação devem permanecer fora do repositório e do chat.
 
@@ -19,7 +23,7 @@ O caminho previsto é a coexistência: WhatsApp Business no celular e Cloud API 
 
 Antes de conectar o número em uso:
 
-1. Concluir a criação do app empresarial com o caso de uso WhatsApp. Na sessão consultada, o portfólio “Hospital de Olhos Rio Verde” aparece como não verificado. A pessoa responsável autorizou a criação e o aceite dos termos; após o envio, a Meta solicitou a confirmação da senha do Facebook. A criação ainda não foi confirmada pela plataforma.
+1. A criação do aplicativo foi concluída após a verificação da sessão. A configuração do caso de uso WhatsApp e o vínculo do número seguem pendentes. Na sessão consultada, o portfólio “Hospital de Olhos Rio Verde” aparece como não verificado.
 2. Definir o Tech Provider/Solution Partner que oferecerá o Embedded Signup e concluir seus requisitos. Usar uma versão atualmente suportada do cadastro, conforme a documentação da Meta.
 3. Disponibilizar o servidor em uma URL HTTPS que a Meta consiga alcançar. A prévia estática do Sites não executa o webhook; o endereço local também não recebe chamadas da Meta.
 4. Entrar no cadastro oficial com a opção de conectar a conta existente do WhatsApp Business. A pessoa com o celular confirma a conexão pelo método apresentado pela Meta. Não excluir a conta atual para tentar liberar o número.
