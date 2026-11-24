@@ -47,6 +47,7 @@ function firestoreFixture() {
       && !path.slice(target.path.length + 1).includes('/')
       && target.filters.every(([field, operator, value]) => {
         if (operator === 'in') return value.includes(doc[field]);
+        if (operator === '==') return doc[field] === value;
         if (operator === '>=') return doc[field] >= value;
         throw new Error(`Unexpected query operator: ${operator}`);
       }));
@@ -217,4 +218,204 @@ test('stores avatar bytes separately, syncs read notifications, and preserves bo
   await store.setProfilePhoto(bootstrap.id, null);
   assert.equal(await store.getProfilePhoto(bootstrap.id), undefined);
   assert.equal((await store.getUser(bootstrap.id)).avatarVersion, undefined);
+});
+
+test('app text echoes append once without changing queue ownership, response window, metrics or outbox', async () => {
+  const db = firestoreFixture();
+  const store = createStore(db);
+  await store.init(bootstrap);
+  await store.act('system', inbound('wamid.patient-start', {
+    recipient: 'BR.243301029182990',
+    optionId: 'menu-exames', externalAt: new Date(Date.now() - 25 * 3_600_000).toISOString(),
+  }));
+  const [conversation] = (await store.read(bootstrap.id)).conversations;
+  await store.act(bootstrap.id, { type: 'claim', id: conversation.id });
+  const before = await store.readConversation(bootstrap.id, conversation.id);
+  const stateBefore = await store.read(bootstrap.id);
+  const echo = {
+    type: 'echo', recipient: 'BR.243301029182990', phone: null,
+    externalMessageId: 'wamid.business-reply', externalAt: new Date().toISOString(), text: 'Respondemos pelo celular.',
+  };
+  const [received, duplicate] = await Promise.all([store.act('system', echo), store.act('system', echo)]);
+  await assert.rejects(store.act(bootstrap.id, echo), { code: 'invalid_action' });
+  assert.equal(duplicate.duplicate, true);
+  assert.equal(received.revision, stateBefore.revision + 1);
+  assert.equal(duplicate.revision, received.revision);
+  const after = await store.readConversation(bootstrap.id, conversation.id);
+  const { messages: beforeMessages, messageCount: beforeCount, lastMessage: beforeLast, ...beforeFields } = before;
+  const { messages: afterMessages, messageCount: afterCount, lastMessage: afterLast, ...afterFields } = after;
+  assert.deepEqual(afterFields, beforeFields);
+  assert.equal(afterCount, beforeCount + 1);
+  assert.deepEqual(afterMessages.at(-1), {
+    id: String(afterCount), sequence: afterCount,
+    text: echo.text, from: 'agent', at: echo.externalAt, source: 'business_app', externalMessageId: echo.externalMessageId,
+  });
+  const stateAfter = await store.read(bootstrap.id);
+  assert.deepEqual(stateAfter.audit, stateBefore.audit);
+  assert.deepEqual(stateAfter.leads, stateBefore.leads);
+  assert.equal(stateAfter.whatsappLastInboundAt, stateBefore.whatsappLastInboundAt);
+  assert.deepEqual(db.collectionRows(`${root}/whatsappOutbox`), []);
+  assert.deepEqual(db.collectionRows(`${root}/pendingEchoes`), []);
+  await assert.rejects(store.act(bootstrap.id, { type: 'reply', id: conversation.id, text: 'Resposta pela API.' }), {
+    code: 'whatsapp_window_closed',
+  });
+});
+
+test('unmatched echoes wait durably for a real contact and reconcile without creating an extra conversation', async () => {
+  const db = firestoreFixture();
+  const store = createStore(db);
+  await store.init(bootstrap);
+  const echo = {
+    type: 'echo', recipient: 'BR.243301029182990', phone: '5564900000000',
+    externalMessageId: 'wamid.unmatched-app', externalAt: new Date(Date.now() - 60_000).toISOString(),
+    text: 'Mensagem anterior enviada no aplicativo.',
+  };
+  const result = await store.act('system', echo);
+  assert.deepEqual(result, { revision: 1, pending: true });
+  assert.deepEqual((await store.read(bootstrap.id)).conversations, []);
+  assert.equal(db.collectionRows(`${root}/pendingEchoes`).length, 1);
+  assert.deepEqual(db.collectionRows(`${root}/whatsappOutbox`), []);
+  await store.act('system', inbound('wamid.real-start', {
+    externalAt: new Date(Date.now() - 120_000).toISOString(),
+  }));
+  assert.deepEqual((await store.read(bootstrap.id)).conversations, []);
+  assert.equal(db.collectionRows(`${root}/pendingEchoes`).length, 1);
+  await store.act('system', inbound('wamid.real-choice', { optionId: 'menu-exames', text: 'Exames' }));
+  const [conversation] = (await store.read(bootstrap.id)).conversations;
+  const detail = await store.readConversation(bootstrap.id, conversation.id);
+  assert.equal(detail.status, 'queued');
+  assert.equal(detail.agentId, null);
+  assert.equal(detail.firstResponseAt, null);
+  assert.equal(detail.messages[1].source, 'business_app');
+  assert.equal(detail.messages[1].externalMessageId, echo.externalMessageId);
+  assert.equal(detail.messages.filter(({ from }) => from === 'patient').length, 2);
+  assert.deepEqual(db.collectionRows(`${root}/pendingEchoes`), []);
+  assert.equal(db.collectionRows(`${root}/whatsappOutbox`).length, 1);
+  assert.equal((await store.act('system', echo)).duplicate, true);
+  assert.equal((await store.readConversation(bootstrap.id, conversation.id)).messageCount, 3);
+});
+
+test('late app echoes keep the latest preview and order transcript by sent time with append-only ids', async () => {
+  const db = firestoreFixture();
+  const store = createStore(db);
+  await store.init(bootstrap);
+  const patientAt = new Date(Date.now() - 60_000).toISOString();
+  await store.act('system', inbound('wamid.latest-patient', { optionId: 'menu-exames', externalAt: patientAt, text: 'Mensagem mais recente.' }));
+  const [conversation] = (await store.read(bootstrap.id)).conversations;
+  const echo = {
+    type: 'echo', recipient: conversation.recipient, externalMessageId: 'wamid.delayed-app',
+    externalAt: new Date(Date.now() - 30_000).toISOString(), text: 'Resposta anterior enviada no celular.',
+  };
+  await store.act('system', inbound('wamid.newer-patient', { text: 'Última mensagem do paciente.' }));
+  const beforeEcho = await store.readConversation(bootstrap.id, conversation.id);
+  await store.act('system', echo);
+  const detail = await store.readConversation(bootstrap.id, conversation.id);
+  assert.deepEqual(detail.messages.map(({ id }) => id), ['1', '3', '2']);
+  assert.deepEqual(detail.lastMessage, beforeEcho.lastMessage);
+  assert.equal(detail.messageCount, 3);
+
+  await store.act('system', { ...echo, externalMessageId: 'wamid.tied-app', externalAt: detail.lastMessage.at });
+  const tied = await store.readConversation(bootstrap.id, conversation.id);
+  assert.deepEqual(tied.messages.map(({ id }) => id), ['1', '3', '2', '4']);
+  assert.equal(tied.lastMessage.id, '4');
+  assert.equal(tied.messageCount, 4);
+});
+
+test('pending app echoes matched after an identity change preserve the newer inbound preview', async () => {
+  const db = firestoreFixture();
+  const store = createStore(db);
+  await store.init(bootstrap);
+  await store.act('system', {
+    type: 'echo', recipient: 'BR.MigratedCustomer', externalMessageId: 'wamid.pending-identity',
+    externalAt: new Date(Date.now() - 120_000).toISOString(), text: 'Mensagem anterior do aplicativo.',
+  });
+  await store.act('system', inbound('wamid.phone-conversation', {
+    optionId: 'menu-exames', externalAt: new Date(Date.now() - 180_000).toISOString(),
+  }));
+  const [conversation] = (await store.read(bootstrap.id)).conversations;
+  await store.act('system', inbound('wamid.identity-update', {
+    recipient: 'BR.MigratedCustomer', text: 'Mensagem mais recente do contato.',
+  }));
+  const detail = await store.readConversation(bootstrap.id, conversation.id);
+  assert.equal(detail.messageCount, 3);
+  assert.deepEqual(detail.messages.map(({ id }) => id), ['1', '3', '2']);
+  assert.equal(detail.lastMessage.id, '2');
+  assert.equal(detail.lastMessage.from, 'patient');
+  assert.equal(detail.lastMessage.text, 'Mensagem mais recente do contato.');
+  assert.deepEqual(db.collectionRows(`${root}/pendingEchoes`), []);
+});
+
+test('echoes stay within the correct episode when a late webhook arrives after closure', async () => {
+  const db = firestoreFixture();
+  const store = createStore(db);
+  await store.init(bootstrap);
+  const start = Date.now() - 300_000;
+  const at = offset => new Date(start + offset).toISOString();
+  const archived = {
+    id: 'closed-episode', name: 'Contato anterior', phone: '5564900000000', recipient: '5564900000000', channel: 'whatsapp',
+    departmentId: 'exames', agentId: bootstrap.id, status: 'closed', createdAt: at(0), queuedAt: at(0), assignedAt: at(10_000),
+    firstResponseAt: null, closedAt: at(120_000), categoryId: 'resolvido', notes: '', lastInboundAt: at(0),
+    messageCount: 1, lastMessage: { id: '1', sequence: 1, from: 'patient', text: 'Conversa anterior.', at: at(0) },
+  };
+  const recent = {
+    ...archived, id: 'current-episode', name: 'Contato atual', status: 'queued', agentId: null,
+    createdAt: at(240_000), queuedAt: at(240_000), assignedAt: null, closedAt: null, categoryId: null,
+    lastInboundAt: at(240_000), lastMessage: { ...archived.lastMessage, text: 'Conversa atual.', at: at(240_000) },
+  };
+  await db.runTransaction(async transaction => {
+    for (const item of [archived, recent]) {
+      const ref = db.doc(`${root}/conversations/${item.id}`);
+      transaction.create(ref, item);
+      transaction.create(ref.collection('messages').doc('1'), item.lastMessage);
+    }
+  });
+  const echo = {
+    type: 'echo', recipient: archived.recipient, externalMessageId: 'wamid.old-episode',
+    externalAt: at(60_000), text: 'Resposta anterior entregue pelo webhook com atraso.',
+  };
+  await store.act('system', echo);
+  const closed = await store.readConversation(bootstrap.id, archived.id);
+  const current = await store.readConversation(bootstrap.id, recent.id);
+  assert.equal(closed.status, 'closed');
+  assert.equal(closed.closedAt, archived.closedAt);
+  assert.equal(closed.messageCount, 2);
+  assert.equal(closed.messages.at(-1).externalMessageId, echo.externalMessageId);
+  assert.deepEqual(current, { ...recent, messages: [recent.lastMessage] });
+
+  const betweenEpisodes = { ...echo, externalMessageId: 'wamid.between-episodes', externalAt: at(180_000) };
+  assert.equal((await store.act('system', betweenEpisodes)).pending, true);
+  await store.act('system', inbound('wamid.current-patient'));
+  assert.equal(db.collectionRows(`${root}/pendingEchoes`).length, 1);
+  assert.equal((await store.readConversation(bootstrap.id, recent.id)).messages.some(message =>
+    message.externalMessageId === betweenEpisodes.externalMessageId), false);
+});
+
+test('echo lookup finds the current ticket after more than one hundred prior episodes', async () => {
+  const db = firestoreFixture();
+  const store = createStore(db);
+  await store.init(bootstrap);
+  const now = Date.now();
+  await db.runTransaction(async transaction => {
+    for (let index = 0; index < 101; index++) {
+      const id = `archived-${String(index).padStart(3, '0')}`;
+      transaction.create(db.doc(`${root}/conversations/${id}`), {
+        id, channel: 'whatsapp', recipient: 'BR.ReturningCustomer', status: 'closed',
+        createdAt: new Date(now - 1_000_000 - index * 1000).toISOString(),
+        closedAt: new Date(now - 500_000 - index * 1000).toISOString(),
+      });
+    }
+  });
+  await store.act('system', inbound('wamid.returning-patient', {
+    recipient: 'BR.ReturningCustomer', optionId: 'menu-exames',
+    externalAt: new Date(now - 60_000).toISOString(),
+  }));
+  const state = await store.read(bootstrap.id);
+  const conversation = state.conversations.find(item => item.status === 'queued');
+  await store.act('system', {
+    type: 'echo', recipient: 'BR.ReturningCustomer', externalMessageId: 'wamid.returning-echo',
+    externalAt: new Date(now).toISOString(), text: 'Resposta do aplicativo no atendimento atual.',
+  });
+  const detail = await store.readConversation(bootstrap.id, conversation.id);
+  assert.equal(detail.messages.at(-1).externalMessageId, 'wamid.returning-echo');
+  assert.deepEqual(db.collectionRows(`${root}/pendingEchoes`), []);
 });

@@ -2,7 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
 const digits = /^\d{1,30}$/;
 const phoneNumber = /^[1-9]\d{6,14}$/;
-const businessUserId = /^[A-Z]{2}\.[A-Za-z0-9_-]{1,64}$/;
+const businessUserId = /^[A-Z]{2}\.(?:ENT\.)?[A-Za-z0-9_-]{1,64}$/;
 const deliveryStatuses = new Set(['sent', 'delivered', 'read', 'played', 'failed', 'deleted']);
 const retryableMetaCodes = new Set([4, 17, 32, 613, 130429, 131056]);
 const mediaLabels = {
@@ -104,7 +104,17 @@ function normalizeStatus(event) {
   return { id, to: userId || phone, phone, userId, status, at, errors, callbackData };
 }
 
-/** Accept only messages events for the configured WABA and business phone. Deduplication across
+function normalizeEcho(message) {
+  const id = opaqueId(message?.id, 512);
+  const phone = parsePhone(trimmed(message?.to).replace(/^\+/, ''));
+  const userId = parseUserId(message?.to_user_id) || parseUserId(message?.to_parent_user_id);
+  const at = unixTime(message?.timestamp);
+  const text = trimmed(message?.text?.body);
+  if (message?.type !== 'text' || !id || !(userId || phone) || !at || !text || Array.from(text).length > 4096) return null;
+  return { id, to: userId || phone, phone, userId, at, text };
+}
+
+/** Accept messages and Business app text echoes for the configured WABA and business phone. Deduplication across
  * requests belongs in the durable intake/outbox store, before returning HTTP 200 to Meta. */
 export function parseWebhook(rawBody, { wabaId, phoneNumberId } = {}) {
   if (typeof wabaId !== 'string' || !digits.test(wabaId) ||
@@ -114,13 +124,22 @@ export function parseWebhook(rawBody, { wabaId, phoneNumberId } = {}) {
   const payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(rawBody));
   const messages = new Map();
   const statuses = new Map();
-  if (payload?.object !== 'whatsapp_business_account') return { messages: [], statuses: [] };
+  const echoes = new Map();
+  if (payload?.object !== 'whatsapp_business_account') return { messages: [], statuses: [], echoes: [] };
   for (const entry of list(payload.entry)) {
     if (entry?.id !== wabaId) continue;
     for (const change of list(entry.changes)) {
       const value = change?.value;
-      if (change?.field !== 'messages' || value?.messaging_product !== 'whatsapp' ||
+      if (value?.messaging_product !== 'whatsapp' ||
           value?.metadata?.phone_number_id !== phoneNumberId) continue;
+      if (change.field === 'smb_message_echoes') {
+        for (const item of list(value.message_echoes)) {
+          const echo = normalizeEcho(item);
+          if (echo && !echoes.has(echo.id)) echoes.set(echo.id, echo);
+        }
+        continue;
+      }
+      if (change.field !== 'messages') continue;
       const contacts = list(value.contacts);
       for (const item of list(value.messages)) {
         const message = normalizeMessage(item, contacts);
@@ -133,7 +152,11 @@ export function parseWebhook(rawBody, { wabaId, phoneNumberId } = {}) {
     }
   }
   const ascending = (left, right) => left.at.localeCompare(right.at);
-  return { messages: [...messages.values()].sort(ascending), statuses: [...statuses.values()].sort(ascending) };
+  return {
+    messages: [...messages.values()].sort(ascending),
+    statuses: [...statuses.values()].sort(ascending),
+    echoes: [...echoes.values()].sort(ascending),
+  };
 }
 
 function requireText(value, max, label) {

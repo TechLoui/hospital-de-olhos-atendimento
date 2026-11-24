@@ -5,6 +5,7 @@
 /.env.*
 !/.env.example
 /.firebase/
+/.openai/reviews/
 /firebase-export/
 *service-account*.json
 *firebase-adminsdk*.json

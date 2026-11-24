@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import test from 'node:test';
 import { createOutbox } from '../server/outbox.mjs';
+import { createWebhook } from '../server/main.mjs';
 import {
   createWhatsAppClient, parseWebhook, verifyChallenge, verifySignature, WhatsAppSendError,
 } from '../server/whatsapp.mjs';
@@ -57,9 +58,88 @@ test('normalizes unique inbound events and requires the configured WABA and numb
   assert.deepEqual(parseWebhook(raw, account), {
     messages: [{ id: 'wamid.intake', from: userId, phone: null, userId, name: 'Carla', type: 'interactive', optionId: 'exames', at, text: 'Exames' }],
     statuses: [{ id: 'wamid.outbound', to: userId, phone, userId, status: 'failed', at, callbackData: 'job-id', errors: [{ code: 131047 }] }],
+    echoes: [],
   });
   assert.throws(() => parseWebhook(Buffer.from('x'), account), SyntaxError);
   assert.throws(() => parseWebhook(raw, { ...account, phoneNumberId: '' }), TypeError);
+});
+
+test('normalizes the official Business app echo payload separately from inbound messages', () => {
+  // Meta smb_message_echoes reference, text example and BSUID-only syntax.
+  const example = {
+    from: '15550783881', to: '16505551234', to_user_id: 'US.13491208655302741918',
+    id: 'wamid.HBgLMTY0NjcwNDM1OTUVAgARGBIyNDlBOEI5QUQ4NDc0N0FCNjMA',
+    timestamp: '1739321024', type: 'text',
+    text: { body: "Here's the info you requested! https://www.meta.com/quest/quest-3/" },
+  };
+  const value = {
+    messaging_product: 'whatsapp', metadata: { phone_number_id: account.phoneNumberId },
+    message_echoes: [
+      example, example,
+      { ...example, id: 'wamid.bsuid-only', to: undefined, to_user_id: undefined, to_parent_user_id: 'US.ENT.11815799212886844830' },
+      { ...example, id: 'wamid.media', type: 'image' },
+      { ...example, id: 'wamid.edit', type: 'edit' },
+      { ...example, id: 'wamid.revoke', type: 'revoke' },
+    ],
+  };
+  const payload = {
+    object: 'whatsapp_business_account', entry: [{
+      id: account.wabaId,
+      changes: [
+        { field: 'smb_message_echoes', value },
+        { field: 'smb_message_echoes', value: { ...value, metadata: { phone_number_id: '9999' } } },
+        { field: 'history', value },
+        { field: 'smb_app_state_sync', value },
+      ],
+    }, { id: '9999', changes: [{ field: 'smb_message_echoes', value }] }],
+  };
+  const parsed = parseWebhook(Buffer.from(JSON.stringify(payload)), account);
+  assert.deepEqual(parsed.messages, []);
+  assert.deepEqual(parsed.statuses, []);
+  assert.deepEqual(parsed.echoes, [
+    {
+      id: example.id, to: example.to_user_id, phone: example.to, userId: example.to_user_id,
+      at: '2025-02-12T00:43:44.000Z', text: example.text.body,
+    },
+    {
+      id: 'wamid.bsuid-only', to: 'US.ENT.11815799212886844830', phone: null,
+      userId: 'US.ENT.11815799212886844830', at: '2025-02-12T00:43:44.000Z', text: example.text.body,
+    },
+  ]);
+});
+
+test('routes signed app echoes to the append-only system action', async () => {
+  const calls = [];
+  const echo = {
+    id: 'wamid.phone-app', to: phone, timestamp: seconds, type: 'text', text: { body: 'Enviado no celular.' },
+  };
+  const raw = Buffer.from(JSON.stringify({
+    object: 'whatsapp_business_account', entry: [{
+      id: account.wabaId, changes: [{
+        field: 'smb_message_echoes',
+        value: { messaging_product: 'whatsapp', metadata: { phone_number_id: account.phoneNumberId }, message_echoes: [echo] },
+      }],
+    }],
+  }));
+  const webhook = createWebhook({ act: async (...args) => calls.push(args) }, {
+    handleStatus: async () => assert.fail('Echo must not update API delivery jobs.'),
+  }, { ...account, appSecret: 'app-secret' });
+  let status;
+  let responseBody;
+  await webhook({
+    method: 'POST', headers: { 'x-hub-signature-256': 'sha256=' + createHmac('sha256', 'app-secret').update(raw).digest('hex') },
+  }, {
+    writeHead: (code) => { status = code; }, end: (value) => { responseBody = value; },
+  }, new URL('https://example.test/webhooks/whatsapp'), async () => raw);
+  assert.equal(status, 200);
+  assert.equal(responseBody, 'OK');
+  assert.deepEqual(calls, [['system', {
+    type: 'echo', recipient: phone, phone, text: 'Enviado no celular.', externalAt: at, externalMessageId: echo.id,
+  }]]);
+  await assert.rejects(webhook({ method: 'POST', headers: { 'x-hub-signature-256': 'invalid' } }, {}, new URL('https://example.test'), async () => raw), {
+    status: 403,
+  });
+  assert.equal(calls.length, 1);
 });
 
 function client(fetchImpl, timeoutMs) {

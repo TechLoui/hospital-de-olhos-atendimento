@@ -117,7 +117,12 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
         if (competing.arrivals.size === competing.expected.size) competing.release();
         await competing.gate;
       }
-      return store.act(actorId, action, options);
+      try {
+        return await store.act(actorId, action, options);
+      } catch (error) {
+        if (typeof error.code === 'number') context.diagnostic(`Firestore ${action.type} failed (${error.code}): ${error.details ?? error.message}`);
+        throw error;
+      }
     },
   };
   const server = createHospitalServer({
@@ -267,6 +272,30 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   }]));
   const delivered = await request('/api/conversations/' + firstTicket.id, { cookie: first.cookie });
   assert.equal(delivered.conversation.messages.at(-1).deliveryStatus, 'delivered');
+
+  const echoPayload = JSON.parse(webhookBody(null));
+  const echoChange = echoPayload.entry[0].changes[0];
+  echoChange.field = 'smb_message_echoes';
+  echoChange.value.message_echoes = [{
+    from: '15550783881', to: phoneOne, to_user_id: 'BR.Qa_' + run,
+    id: 'wamid.app-echo-' + run, timestamp, type: 'text',
+    text: { body: 'Continuação enviada no aplicativo Business.' },
+  }];
+  const echoBefore = (await request('/api/state', { cookie: first.cookie })).state;
+  const beforeJobs = await db.doc('hospitalOperations/main').collection('whatsappOutbox').get();
+  await send(JSON.stringify(echoPayload));
+  await send(JSON.stringify(echoPayload));
+  const echoAfter = await agentStream.find(state => state.revision > echoBefore.revision);
+  assert.equal(echoAfter.revision, echoBefore.revision + 1);
+  const echoed = (await request('/api/conversations/' + firstTicket.id, { cookie: first.cookie })).conversation;
+  const { messages, messageCount, lastMessage, ...summary } = echoed;
+  const { messages: priorMessages, messageCount: priorCount, lastMessage: priorLast, ...priorSummary } = delivered.conversation;
+  assert.deepEqual(summary, priorSummary);
+  assert.equal(messageCount, priorCount + 1);
+  const echoMessage = messages.find(message => message.externalMessageId === echoChange.value.message_echoes[0].id);
+  assert.equal(echoMessage.from, 'agent');
+  assert.equal(echoMessage.source, 'business_app');
+  assert.equal((await db.doc('hospitalOperations/main').collection('whatsappOutbox').get()).size, beforeJobs.size);
 
   const meta = db.doc('hospitalOperations/main');
   const conversations = meta.collection('conversations');

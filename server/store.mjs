@@ -85,6 +85,14 @@ function compareActivity(left, right) {
   return (right.lastMessage?.at ?? right.createdAt).localeCompare(left.lastMessage?.at ?? left.createdAt);
 }
 
+function compareMessages(left, right) {
+  return left.at.localeCompare(right.at) || left.sequence - right.sequence;
+}
+
+function latestMessage(previous, next) {
+  return !previous || compareMessages(previous, next) <= 0 ? next : previous;
+}
+
 function jpegBytes(photo) {
   if (photo?.mime !== 'image/jpeg') invalid('Escolha uma imagem JPEG.');
   const data = photo.data;
@@ -110,6 +118,7 @@ export function createStore(db) {
   const audit = collection('audit');
   const processed = collection('processedMessages');
   const intake = collection('pendingIntake');
+  const pendingEchoes = collection('pendingEchoes');
   const outbox = collection('whatsappOutbox');
   const openConversations = conversations.where('status', 'in', ['queued', 'active']);
 
@@ -186,7 +195,7 @@ export function createStore(db) {
       if (!item || !getVisibleConversations({ currentUserId: actorId, users: [actor], conversations: [item] }).length) {
         throw new StoreError('not_found', 404, 'Atendimento indisponível.');
       }
-      const messages = await rows(transaction, ref.collection('messages').orderBy('sequence'));
+      const messages = (await rows(transaction, ref.collection('messages').orderBy('sequence'))).sort(compareMessages);
       await Promise.all(messages.filter((message) => message.outboxId).map(async (message) => {
         const delivery = (await transaction.get(outbox.doc(message.outboxId))).data();
         if (delivery) message.deliveryStatus = delivery.deliveryStatus ?? delivery.status;
@@ -231,8 +240,9 @@ export function createStore(db) {
       let latest = lastMessage;
       for (const message of messages.slice(existing?.messages.length ?? 0)) {
         const id = String(++sequence);
-        latest = { ...message, id, sequence };
-        transaction.create(ref.collection('messages').doc(id), latest);
+        const saved = { ...message, id, sequence };
+        latest = latestMessage(latest, saved);
+        transaction.create(ref.collection('messages').doc(id), saved);
       }
       const summary = { ...fields, messageCount: sequence, lastMessage: latest };
       if (existing) transaction.set(ref, summary);
@@ -265,12 +275,71 @@ export function createStore(db) {
     }
   }
 
-  async function receiveWhatsapp(action) {
+  function whatsappEvent(action) {
     const externalId = text(action.externalMessageId);
     const recipient = text(action.recipient) || phoneDigits(action.phone);
     const phone = phoneDigits(action.phone);
     if (!externalId || externalId.length > 512 || !recipient || recipient.length > 256) invalid('Evento de mensagem inválido.');
-    const eventRef = processed.doc(digest(externalId));
+    return { externalId, recipient, phone, eventRef: processed.doc(digest(externalId)) };
+  }
+
+  function matchingConversation(items, recipient, phone) {
+    return items.find(item => item.channel === 'whatsapp' && item.recipient === recipient)
+      ?? (phone && items.find(item => item.channel === 'whatsapp' && phoneDigits(item.phone) === phone));
+  }
+
+  function businessAppMessage(echo) {
+    return {
+      text: echo.text, from: 'agent', at: echo.at,
+      source: 'business_app', externalMessageId: echo.externalMessageId,
+    };
+  }
+
+  async function customerRecords(transaction, target, recipient, phone) {
+    const [primary, aliases] = await Promise.all([
+      rows(transaction, target.where('recipient', '==', recipient)),
+      phone ? rows(transaction, target.where('phone', '==', phone)) : [],
+    ]);
+    return [...new Map([...primary, ...aliases].map(item => [item.id, item])).values()];
+  }
+
+  async function readPendingEchoes(transaction, recipient, phone) {
+    return (await customerRecords(transaction, pendingEchoes, recipient, phone))
+      .sort((left, right) => left.at.localeCompare(right.at));
+  }
+
+  async function receiveEcho(action) {
+    const { externalId, recipient, phone, eventRef } = whatsappEvent(action);
+    const body = text(action.text);
+    if (!body || Array.from(body).length > 4096 || !Number.isFinite(Date.parse(action.externalAt))) {
+      invalid('Eco de mensagem inválido.');
+    }
+    return db.runTransaction(async transaction => {
+      const at = iso();
+      const metadata = requireMetadata(await transaction.get(meta));
+      if ((await transaction.get(eventRef)).exists) return { revision: metadata.revision, duplicate: true };
+      const echo = { recipient, phone, externalMessageId: externalId, text: body, at: iso(Date.parse(action.externalAt)) };
+      const candidates = (await customerRecords(transaction, conversations, recipient, phone))
+        .filter(item => item.createdAt <= echo.at && (item.status !== 'closed' || echo.at <= item.closedAt))
+        .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+      const conversation = matchingConversation(candidates, recipient, phone);
+      transaction.create(eventRef, { receivedAt: at, kind: 'echo' });
+      if (!conversation) {
+        transaction.create(pendingEchoes.doc(digest(externalId)), echo);
+        return { revision: metadata.revision, pending: true };
+      }
+      const ref = conversations.doc(conversation.id);
+      const sequence = (conversation.messageCount ?? 0) + 1;
+      const message = { ...businessAppMessage(echo), id: String(sequence), sequence };
+      transaction.create(ref.collection('messages').doc(message.id), message);
+      transaction.update(ref, { messageCount: sequence, lastMessage: latestMessage(conversation.lastMessage, message) });
+      transaction.update(meta, { revision: metadata.revision + 1 });
+      return { revision: metadata.revision + 1 };
+    });
+  }
+
+  async function receiveWhatsapp(action) {
+    const { recipient, phone, eventRef } = whatsappEvent(action);
     const recipientRef = intake.doc(digest(recipient));
     const phoneRef = phone && phone !== recipient ? intake.doc(digest(phone)) : null;
     return db.runTransaction(async (transaction) => {
@@ -279,13 +348,13 @@ export function createStore(db) {
       const inboundAt = firstMessageAt(action.externalAt, now);
       const metadata = requireMetadata(await transaction.get(meta));
       if ((await transaction.get(eventRef)).exists) return { revision: metadata.revision, duplicate: true };
-      const [state, pending, alias] = await Promise.all([
+      const [state, pending, alias, echoes] = await Promise.all([
         actionState(transaction, metadata, SYSTEM, null, action),
         transaction.get(recipientRef),
         phoneRef ? transaction.get(phoneRef) : null,
+        readPendingEchoes(transaction, recipient, phone),
       ]);
-      const existing = state.conversations.find((item) => item.recipient === recipient
-        || (phone && phoneDigits(item.phone) === phone));
+      const existing = matchingConversation(state.conversations, recipient, phone);
       const activePending = [pending, alias].find((snapshot) => snapshot?.exists
         && Date.parse(snapshot.data().storedAt) > now - DAY);
       const optionId = text(action.optionId);
@@ -316,6 +385,13 @@ export function createStore(db) {
           firstMessage: first && !existing ? { text: first.text, from: 'patient', at: first.at } : undefined,
         },
       });
+      if (echoes.length) {
+        const conversation = matchingConversation(next.conversations, recipient, phone);
+        const matching = echoes.filter(echo => echo.at >= conversation.createdAt);
+        conversation.messages.push(...matching.map(businessAppMessage));
+        if (!existing) conversation.messages.sort((left, right) => left.at.localeCompare(right.at));
+        for (const echo of matching) transaction.delete(pendingEchoes.doc(echo.id));
+      }
       if (pending.exists) transaction.delete(recipientRef);
       if (alias?.exists) transaction.delete(phoneRef);
       return { revision: writeState(transaction, state, next, update) };
@@ -324,6 +400,7 @@ export function createStore(db) {
 
   async function act(actorId, action, { allowCreateWithId = false } = {}) {
     if (actorId === SYSTEM) {
+      if (action?.type === 'echo') return receiveEcho(action);
       if (action?.type !== 'receive') invalid('Ação de sistema inválida.');
       return receiveWhatsapp(action);
     }

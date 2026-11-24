@@ -37,6 +37,16 @@ export function createWebhook(store, outbox, config) {
         externalMessageId: message.id,
       });
     }
+    for (const echo of events.echoes) {
+      await store.act('system', {
+        type: 'echo',
+        recipient: echo.to,
+        phone: echo.phone,
+        text: echo.text,
+        externalAt: echo.at,
+        externalMessageId: echo.id,
+      });
+    }
     for (const event of events.statuses) await outbox.handleStatus(event);
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end('OK');

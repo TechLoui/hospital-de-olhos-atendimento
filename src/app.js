@@ -379,7 +379,7 @@ function loadSelectedHistory() {
     return;
   }
   if (selectedHistory && selectedHistory.conversation.id !== summary.id) selectedHistory = undefined;
-  const signature = JSON.stringify(summary.messages);
+  const signature = JSON.stringify([summary.messageCount, summary.messages]);
   if (selectedHistory?.signature === signature && selectedHistory.conversation.id === summary.id) return;
   if (historyRequest?.id === summary.id && historyRequest.signature === signature) return;
   const request = { id: summary.id, signature };
