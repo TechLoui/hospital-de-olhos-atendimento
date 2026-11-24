@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
+import { once } from 'node:events';
 import test from 'node:test';
+import { createHospitalServer } from '../server/http.mjs';
+import { initialState } from '../src/operations.js';
 import { createOutbox } from '../server/outbox.mjs';
 import { createWebhook } from '../server/main.mjs';
 import {
@@ -189,8 +192,9 @@ test('keeps retryable Graph rejection separate from an ambiguous send', async ()
   });
 });
 
-function fakeStore(seed) {
+function fakeStore(seed, { afterQuery } = {}) {
   const data = new Map(Object.entries({ 'hospitalOperations/main': { revision: 1 }, ...seed }));
+  const queries = [];
   const snapshot = (id) => ({ ref: { id }, data: () => structuredClone(data.get(id)) });
   function query(filter = () => true, key, count = Infinity) {
     return {
@@ -203,15 +207,19 @@ function fakeStore(seed) {
       orderBy: (field) => query(filter, field, count),
       limit: (length) => query(filter, key, length),
       async get() {
+        queries.push(key);
         const matches = [...data].filter(([, value]) => filter(value));
         if (key) matches.sort((left, right) => left[1][key].localeCompare(right[1][key]));
-        return { docs: matches.slice(0, count).map(([id]) => snapshot(id)) };
+        const docs = matches.slice(0, count).map(([id]) => snapshot(id));
+        await afterQuery?.(key);
+        return { docs };
       },
     };
   }
   let chain = Promise.resolve();
   return {
     data,
+    queries,
     doc: (id) => ({ id, collection: () => query() }),
     runTransaction(work) {
       const transaction = chain.then(async () => {
@@ -279,4 +287,181 @@ test('outbox retries explicit transient rejection but not timeout or expired lea
   assert.equal(db.data.get('retry').status, 'accepted');
   assert.equal(await outbox.handleStatus({ id: 'wamid.timeout', to: phone, status: 'delivered', at, callbackData: 'timeout' }), true);
   assert.equal(db.data.get('timeout').deliveryStatus, 'delivered');
+});
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const pendingJob = () => ({ status: 'pending', nextAttemptAt: at, attempts: 0, to: phone, kind: 'text', body: 'Olá' });
+
+test('outbox polls an idle queue every 15 seconds but wakes immediately for a durable enqueue', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const db = fakeStore({});
+  const sent = [];
+  const outbox = createOutbox(db, { async sendText(_to, _body, { callbackData }) {
+    sent.push(callbackData);
+    return { id: 'wamid.' + callbackData, status: 'accepted' };
+  } }, { now: () => Date.parse(at) });
+  context.after(() => outbox.stop());
+  outbox.start();
+  await flush();
+  assert.equal(db.queries.length, 2);
+  context.mock.timers.tick(14_999);
+  await flush();
+  assert.equal(db.queries.length, 2, 'An idle worker must not poll every second.');
+  context.mock.timers.tick(1);
+  await flush();
+  assert.equal(db.queries.length, 4);
+
+  db.data.set('local', pendingJob());
+  outbox.wake();
+  outbox.wake();
+  await flush();
+  assert.deepEqual(sent, ['local']);
+  assert.equal(db.data.get('local').attempts, 1);
+  const idleQueries = db.queries.length;
+  context.mock.timers.tick(14_999);
+  await flush();
+  assert.equal(db.queries.length, idleQueries, 'An exhausted batch returns to the idle interval.');
+});
+
+test('outbox revisits an in-flight empty snapshot when a new job wakes it', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  let release;
+  let notify;
+  const blocked = new Promise(resolve => { notify = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  let first = true;
+  const db = fakeStore({}, { async afterQuery(field) {
+    if (field !== 'nextAttemptAt' || !first) return;
+    first = false;
+    notify();
+    await gate;
+  } });
+  const sent = [];
+  const outbox = createOutbox(db, { async sendText(_to, _body, { callbackData }) {
+    sent.push(callbackData);
+    return { id: 'wamid.' + callbackData, status: 'accepted' };
+  } }, { now: () => Date.parse(at) });
+  context.after(() => outbox.stop());
+  outbox.start();
+  await blocked;
+  db.data.set('during-query', pendingJob());
+  outbox.wake();
+  release();
+  await flush();
+  assert.deepEqual(sent, ['during-query'], 'A stale in-flight query cannot consume the enqueue wake.');
+});
+
+test('another worker finds a persisted job within the idle interval when the source worker stops', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const db = fakeStore({});
+  const sent = [];
+  const api = { async sendText(_to, _body, { callbackData }) {
+    sent.push(callbackData);
+    return { id: 'wamid.' + callbackData, status: 'accepted' };
+  } };
+  const source = createOutbox(db, api, { now: () => Date.parse(at) });
+  const survivor = createOutbox(db, api, { now: () => Date.parse(at) });
+  context.after(() => { source.stop(); return survivor.stop(); });
+  source.start();
+  survivor.start();
+  await flush();
+  await source.stop();
+  db.data.set('persisted-before-crash', pendingJob());
+  context.mock.timers.tick(14_999);
+  await flush();
+  assert.deepEqual(sent, []);
+  context.mock.timers.tick(1);
+  await flush();
+  assert.deepEqual(sent, ['persisted-before-crash']);
+  assert.equal(db.data.get('persisted-before-crash').attempts, 1);
+});
+
+test('intake wakes the outbox only after the inbound action has been persisted', async () => {
+  const order = [];
+  const raw = Buffer.from(JSON.stringify({
+    object: 'whatsapp_business_account', entry: [{ id: account.wabaId, changes: [{
+      field: 'messages', value: {
+        messaging_product: 'whatsapp', metadata: { phone_number_id: account.phoneNumberId },
+        messages: [{ id: 'wamid.intake-wake', from: phone, timestamp: seconds, type: 'text', text: { body: 'Olá' } }],
+      },
+    }] }],
+  }));
+  const webhook = createWebhook({ async act() { order.push('persisted'); } }, {
+    wake() { order.push('wake'); },
+  }, { ...account, appSecret: 'app-secret' });
+  await webhook({ method: 'POST', headers: {
+    'x-hub-signature-256': 'sha256=' + createHmac('sha256', 'app-secret').update(raw).digest('hex'),
+  } }, { writeHead() {}, end() { order.push('acknowledged'); } }, new URL('https://example.test'), async () => raw);
+  assert.deepEqual(order, ['persisted', 'wake', 'acknowledged']);
+});
+
+test('HTTP webhook accepts signed payloads above 1 MiB and rejects bodies above 3 MiB', async context => {
+  const webhook = createWebhook({ act: async () => assert.fail('An empty batch must not create a conversation.') }, {}, {
+    ...account, appSecret: 'app-secret',
+  });
+  const server = createHospitalServer({
+    store: { subscribe: () => () => {} }, accounts: {}, webhook,
+    appOrigin: 'http://127.0.0.1', staticDirectory: process.cwd(),
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  context.after(async () => {
+    server.stopStreams();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  const url = `http://127.0.0.1:${server.address().port}/webhooks/whatsapp`;
+  const send = raw => fetch(url, { method: 'POST', headers: {
+    'Content-Type': 'application/json',
+    'X-Hub-Signature-256': 'sha256=' + createHmac('sha256', 'app-secret').update(raw).digest('hex'),
+  }, body: raw, signal: AbortSignal.timeout(5_000) });
+  const accepted = await send(Buffer.from(JSON.stringify({
+    object: 'whatsapp_business_account', entry: [], padding: 'x'.repeat(1024 * 1024),
+  })));
+  assert.equal(accepted.status, 200);
+  assert.equal(await accepted.text(), 'OK');
+  const rejected = await send(Buffer.alloc(3 * 1024 * 1024 + 1, 32));
+  assert.equal(rejected.status, 413);
+  await rejected.arrayBuffer();
+});
+
+test('HTTP reply wakes the local worker after commit and never after a rejected reply', async context => {
+  const state = initialState();
+  const profile = state.users.find(user => user.id === state.currentUserId);
+  const order = [];
+  let rejectReply = false;
+  const server = createHospitalServer({
+    store: {
+      subscribe: () => () => {},
+      async act(_actor, action) {
+        assert.equal(action.type, 'reply');
+        if (rejectReply) throw Object.assign(new Error('Janela expirada.'), { status: 409 });
+        order.push('persisted');
+        return state;
+      },
+    },
+    accounts: { verify: async () => profile },
+    appOrigin: 'http://127.0.0.1', staticDirectory: process.cwd(),
+    wakeOutbox: () => order.push('wake'),
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  context.after(async () => {
+    server.stopStreams();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  const reply = () => fetch(`http://127.0.0.1:${server.address().port}/api/actions`, {
+    method: 'POST', headers: { Origin: 'http://127.0.0.1', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'reply', id: 'case-1', text: 'Olá' }), signal: AbortSignal.timeout(5_000),
+  });
+  const accepted = await reply();
+  assert.equal(accepted.status, 200);
+  await accepted.arrayBuffer();
+  assert.deepEqual(order, ['persisted', 'wake']);
+  rejectReply = true;
+  const rejected = await reply();
+  assert.equal(rejected.status, 409);
+  await rejected.arrayBuffer();
+  assert.deepEqual(order, ['persisted', 'wake']);
 });

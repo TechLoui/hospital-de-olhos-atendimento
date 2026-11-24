@@ -15,7 +15,7 @@ export function createWebhook(store, outbox, config) {
       return res.end(challenge);
     }
     if (req.method !== 'POST') throw new HttpError(405, 'Método não permitido.');
-    const raw = await readBody(req, 1024 * 1024);
+    const raw = await readBody(req, 3 * 1024 * 1024);
     if (!verifySignature(raw, req.headers['x-hub-signature-256'], appSecret)) {
       throw new HttpError(403, 'Assinatura inválida.');
     }
@@ -36,6 +36,7 @@ export function createWebhook(store, outbox, config) {
         externalAt: message.at,
         externalMessageId: message.id,
       });
+      outbox.wake?.();
     }
     for (const echo of events.echoes) {
       await store.act('system', {
@@ -93,6 +94,7 @@ export function start(env = process.env) {
     appOrigin,
     staticDirectory: fileURLToPath(new URL('../dist/', import.meta.url)),
     ready: async () => (await db.doc('hospitalOperations/main').get()).exists,
+    wakeOutbox: () => outbox?.wake(),
   });
   const host = local && !env.RAILWAY_ENVIRONMENT ? '127.0.0.1' : '0.0.0.0';
   server.listen(port, host, () => {

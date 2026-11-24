@@ -246,7 +246,7 @@ function loginThrottle() {
   };
 }
 
-export function createHospitalServer({ store, accounts, webhook, appOrigin, staticDirectory, ready }) {
+export function createHospitalServer({ store, accounts, webhook, appOrigin, staticDirectory, ready, wakeOutbox = () => {} }) {
   const origin = new URL(appOrigin);
   const secure = origin.protocol === 'https:';
   const cookieName = secure ? '__Host-ho_session' : 'ho_local_session';
@@ -254,6 +254,8 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
   const viewers = new Set();
   const throttle = loginThrottle();
   let revisionUnsubscribe;
+  let observedRevision;
+  let revisionListenerHealthy = false;
 
   function setCookie(res, value, maxAge) {
     res.setHeader('Set-Cookie', `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure ? '; Secure' : ''}`);
@@ -286,7 +288,9 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
           viewer.checkSession = false;
           await accounts.verify(viewer.cookie);
         }
+        if (revisionListenerHealthy && viewer.revision !== undefined && viewer.revision === observedRevision) continue;
         const state = project(await store.read(viewer.uid));
+        if (Number.isSafeInteger(state.revision)) observedRevision = Math.max(observedRevision ?? 0, state.revision);
         if (!viewers.has(viewer) || state.revision === viewer.revision) continue;
         viewer.revision = state.revision;
         if (!viewer.res.write(`event: state\ndata: ${JSON.stringify({ state })}\n\n`)) {
@@ -320,8 +324,11 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
 
   async function staticFile(req, res, url) {
     if (!['GET', 'HEAD'].includes(req.method)) throw new HttpError(405, 'Método não permitido.');
-    const decoded = decodeURIComponent(url.pathname);
-    if (!['/', '/favicon.svg'].includes(decoded) && !/^\/(src|brand)\/[a-zA-Z0-9_./-]+$/.test(decoded)) {
+    const aliases = { '/privacidade': '/legal/privacidade.html', '/exclusao': '/legal/exclusao.html' };
+    const pathname = decodeURIComponent(url.pathname);
+    const decoded = Object.hasOwn(aliases, pathname) ? aliases[pathname] : pathname;
+    if (decoded.split('/').some(part => part === '.' || part === '..')
+      || (!['/', '/favicon.svg'].includes(decoded) && !/^\/(src|brand|legal)\/[a-zA-Z0-9_./-]+$/.test(decoded))) {
       throw new HttpError(404, 'Página não encontrada.');
     }
     const file = resolve(staticRoot, decoded === '/' ? 'index.html' : '.' + decoded);
@@ -432,6 +439,7 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
       } else {
         state = await store.act(profile.id, action);
       }
+      if (action.type === 'reply') wakeOutbox();
       return sendJson(res, 200, { state: project(state) });
     }
     throw new HttpError(404, 'Página não encontrada.');
@@ -449,8 +457,15 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
   server.headersTimeout = 15_000;
   server.on('listening', () => {
     revisionUnsubscribe = store.subscribe(
-      () => { for (const viewer of viewers) void publish(viewer); },
-      () => { for (const viewer of viewers) closeViewer(viewer); },
+      revision => {
+        revisionListenerHealthy = Number.isSafeInteger(revision);
+        if (revisionListenerHealthy) observedRevision = Math.max(observedRevision ?? 0, revision);
+        for (const viewer of viewers) void publish(viewer);
+      },
+      () => {
+        revisionListenerHealthy = false;
+        for (const viewer of viewers) closeViewer(viewer);
+      },
     );
   });
   const heartbeat = setInterval(() => {

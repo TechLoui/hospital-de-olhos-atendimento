@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -85,7 +85,11 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   const { auth } = connectFirebase();
   const firestoreApp = initializeApp({ projectId: 'demo-hospital-e2e' }, 'hospital-e2e');
   const db = getFirestore(firestoreApp);
-  context.after(() => Promise.all([deleteApp(auth.app), deleteApp(firestoreApp)]));
+  let outbox;
+  context.after(async () => {
+    await outbox?.stop();
+    await Promise.all([deleteApp(auth.app), deleteApp(firestoreApp)]);
+  });
   const store = createStore(db);
   let admin;
   try {
@@ -98,12 +102,28 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   assert.equal((await store.getUser(admin.uid))?.role, 'admin', 'Use um projeto de emulador dedicado a este teste.');
   const accounts = createAccounts(auth, store);
   const sends = [];
+  const sentEvents = new EventEmitter();
   const fakeSend = (kind) => async (to, content, { callbackData }) => {
     const id = 'wamid.qa-' + callbackData;
-    sends.push({ kind, to, content, callbackData, id });
+    const sent = { kind, to, content, callbackData, id };
+    sends.push(sent);
+    sentEvents.emit('sent', sent);
     return { id, status: 'accepted' };
   };
-  const outbox = createOutbox(db, { sendMenu: fakeSend('menu'), sendText: fakeSend('text') });
+  // Long timers make these sends depend on the production enqueue wake hooks,
+  // rather than accidentally passing on the next scheduled worker poll.
+  outbox = createOutbox(db, { sendMenu: fakeSend('menu'), sendText: fakeSend('text') }, {
+    intervalMs: 60_000, idleIntervalMs: 60_000,
+  });
+  async function waitForSend(predicate) {
+    const existing = sends.find(predicate);
+    if (existing) return existing;
+    const signal = AbortSignal.timeout(5_000);
+    for (;;) {
+      const [sent] = await once(sentEvents, 'sent', { signal });
+      if (predicate(sent)) return sent;
+    }
+  }
   const webhook = createWebhook(store, outbox, provider);
   const port = Number(process.env.HOSPITAL_EMULATOR_TEST_PORT ?? 4189);
   const origin = `http://127.0.0.1:${port}`;
@@ -128,9 +148,11 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   const server = createHospitalServer({
     store: httpStore, accounts, webhook, appOrigin: origin,
     staticDirectory: fileURLToPath(new URL('../dist/', import.meta.url)),
+    wakeOutbox: () => outbox.wake(),
   });
   server.listen(port, '127.0.0.1');
   await once(server, 'listening');
+  outbox.start();
   const watchers = [];
   context.after(async () => {
     for (const watcher of watchers) watcher.stop();
@@ -239,7 +261,7 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   await send(webhookBody(plain), 403);
   await send(webhookBody(plain));
   await send(webhookBody(plain));
-  await outbox.runOnce();
+  await waitForSend(({ kind, to }) => kind === 'menu' && to === phoneOne);
   assert.equal(sends.filter(({ kind, to }) => kind === 'menu' && to === phoneOne).length, 1);
   await send(webhookBody(choice(phoneOne, 1), 'Primeiro contato'));
   await send(webhookBody(choice(phoneTwo, 2), 'Segundo contato'));
@@ -264,8 +286,7 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   assert.deepEqual(detail.conversation.messages.filter(({ from }) => from === 'patient').map(({ text }) => text), ['Olá, quero atendimento.', 'Setor de teste']);
 
   await action(first.cookie, { type: 'reply', id: firstTicket.id, text: 'Como podemos ajudar?' });
-  await outbox.runOnce();
-  const reply = sends.find(({ kind, to }) => kind === 'text' && to === phoneOne);
+  const reply = await waitForSend(({ kind, to }) => kind === 'text' && to === phoneOne);
   assert.equal(reply.content, 'Como podemos ajudar?');
   await send(webhookBody(null, undefined, [{
     id: reply.id, recipient_id: phoneOne, status: 'delivered', timestamp, biz_opaque_callback_data: reply.callbackData,

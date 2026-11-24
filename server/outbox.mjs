@@ -18,6 +18,7 @@ function removeLease(data) {
  * unknown until a Meta webhook reconciles the message. Only explicit rejections may retry. */
 export function createOutbox(db, client, {
   intervalMs = 1_000,
+  idleIntervalMs = 15_000,
   leaseMs = 45_000,
   batchSize = 8,
   maxAttempts = 4,
@@ -29,6 +30,8 @@ export function createOutbox(db, client, {
   let generation;
   let timer;
   let inFlight;
+  let ticking = false;
+  let wakeRequested = false;
 
   function writeDelivery(tx, ref, previous, next, metadata) {
     tx.set(ref, next);
@@ -52,6 +55,7 @@ export function createOutbox(db, client, {
         updatedAt: date,
       }, metadata);
     })));
+    return expired.docs.length > 0;
   }
 
   async function claim(ref) {
@@ -116,11 +120,12 @@ export function createOutbox(db, client, {
   }
 
   async function runBatch() {
-    await expireLeases();
+    const expired = await expireLeases();
     const ready = await jobs.where('nextAttemptAt', '<=', iso(now())).orderBy('nextAttemptAt').limit(batchSize).get();
     const results = await Promise.allSettled(ready.docs.map(({ ref }) => dispatch(ref)));
     const failure = results.find((item) => item.status === 'rejected');
     if (failure) throw failure.reason;
+    return expired || ready.docs.length > 0;
   }
 
   function runOnce() {
@@ -130,13 +135,26 @@ export function createOutbox(db, client, {
 
   async function tick(currentGeneration) {
     if (generation !== currentGeneration) return;
+    if (ticking) {
+      wakeRequested = true;
+      return;
+    }
+    ticking = true;
+    let delay = idleIntervalMs;
     try {
-      await runOnce();
+      do {
+        wakeRequested = false;
+        const worked = await runOnce();
+        delay = worked ? intervalMs : idleIntervalMs;
+        // An enqueue during an in-flight query needs a fresh pass. Reusing that
+        // query could miss the new job until the next idle poll.
+      } while (generation === currentGeneration && wakeRequested);
     } catch (error) {
       onError(error);
     } finally {
-      if (generation === currentGeneration) {
-        timer = setTimeout(tick, intervalMs, currentGeneration);
+      ticking = false;
+      if (generation) {
+        timer = setTimeout(tick, generation === currentGeneration ? delay : 0, generation);
         timer.unref();
       }
     }
@@ -176,8 +194,15 @@ export function createOutbox(db, client, {
       generation = Symbol();
       void tick(generation);
     },
+    wake() {
+      if (!generation) return;
+      wakeRequested = true;
+      clearTimeout(timer);
+      void tick(generation);
+    },
     stop() {
       generation = undefined;
+      wakeRequested = false;
       clearTimeout(timer);
       return inFlight;
     },

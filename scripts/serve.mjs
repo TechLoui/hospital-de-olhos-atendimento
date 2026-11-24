@@ -8,7 +8,9 @@ const port = Number(process.env.PORT || 4173);
 createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
-    const path = decodeURIComponent(url.pathname);
+    const aliases = { '/privacidade': '/legal/privacidade.html', '/exclusao': '/legal/exclusao.html' };
+    const pathname = decodeURIComponent(url.pathname);
+    const path = Object.hasOwn(aliases, pathname) ? aliases[pathname] : pathname;
     const file = resolve(root, path === '/' ? 'index.html' : path.startsWith('/src/') ? '.' + path : 'public' + path);
     if (!file.startsWith(root.endsWith(sep) ? root : root + sep)) throw new Error('Invalid path');
     const bytes = await readFile(file);

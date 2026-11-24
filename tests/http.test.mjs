@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join, resolve, sep } from 'node:path';
+import test from 'node:test';
+import { createHospitalServer } from '../server/http.mjs';
+import { initialState } from '../src/operations.js';
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+async function launch(context, options = {}) {
+  const server = createHospitalServer({
+    store: { subscribe: () => () => {} }, accounts: {},
+    appOrigin: 'http://127.0.0.1', staticDirectory: process.cwd(), ...options,
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  context.after(async () => {
+    server.stopStreams();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+async function openStream(context, origin, uid) {
+  const controller = new AbortController();
+  context.after(() => controller.abort());
+  const response = await fetch(origin + '/api/events', {
+    headers: { Cookie: 'ho_local_session=' + uid },
+    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5_000)]),
+  });
+  assert.equal(response.status, 200);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  return {
+    async next() {
+      for (;;) {
+        const split = buffer.indexOf('\n\n');
+        if (split >= 0) {
+          const frame = buffer.slice(0, split);
+          buffer = buffer.slice(split + 2);
+          const event = /^event: (.+)$/m.exec(frame)?.[1];
+          const data = /^data: (.+)$/m.exec(frame)?.[1];
+          if (event && data) return { event, ...JSON.parse(data) };
+          continue;
+        }
+        const { value, done } = await reader.read();
+        if (done) return undefined;
+        buffer += decoder.decode(value, { stream: true });
+      }
+    },
+  };
+}
+
+async function realtime(context) {
+  context.mock.timers.enable({ apis: ['setInterval'] });
+  const state = { ...initialState(), revision: 1 };
+  const profiles = state.users.filter(user => user.role === 'agent').slice(0, 2);
+  assert.equal(profiles.length, 2);
+  const reads = new Map();
+  const checks = new Map();
+  const revoked = new Set();
+  let notify;
+  let fail;
+  const origin = await launch(context, {
+    store: {
+      subscribe(onRevision, onError) {
+        notify = onRevision;
+        fail = onError;
+        onRevision(state.revision);
+        return () => {};
+      },
+      async read(uid) {
+        reads.set(uid, (reads.get(uid) ?? 0) + 1);
+        return structuredClone({ ...state, currentUserId: uid });
+      },
+    },
+    accounts: {
+      async verify(uid) {
+        checks.set(uid, (checks.get(uid) ?? 0) + 1);
+        const profile = profiles.find(user => user.id === uid);
+        if (!profile || revoked.has(uid)) throw Object.assign(new Error('Sessão revogada.'), { status: 401 });
+        return profile;
+      },
+    },
+  });
+  return { state, profiles, reads, checks, revoked, origin, notify, fail };
+}
+
+test('SSE rechecks both sessions without rereading unchanged state, publishes new revisions, and closes a revoked session', async context => {
+  const fixture = await realtime(context);
+  const { state, profiles, reads, checks, revoked, origin, notify } = fixture;
+  const [first, second] = profiles.map(profile => profile.id);
+  const streams = await Promise.all(profiles.map(profile => openStream(context, origin, profile.id)));
+  for (const stream of streams) assert.equal((await stream.next()).state.revision, 1);
+  assert.equal(reads.get(first), 1);
+  assert.equal(reads.get(second), 1);
+
+  context.mock.timers.tick(60_000);
+  await flush();
+  for (const uid of [first, second]) {
+    assert.equal(checks.get(uid), 2, 'An unchanged revision must still verify the session.');
+    assert.equal(reads.get(uid), 1, 'An unchanged revision must not reload operational data.');
+  }
+  notify(1);
+  await flush();
+  assert.equal(reads.get(first), 1, 'A duplicate snapshot must not trigger a full read.');
+
+  state.revision = 2;
+  notify(2);
+  for (const stream of streams) assert.equal((await stream.next()).state.revision, 2);
+  assert.equal(reads.get(first), 2);
+  assert.equal(reads.get(second), 2);
+
+  revoked.add(first);
+  context.mock.timers.tick(60_000);
+  await flush();
+  assert.equal((await streams[0].next()).event, 'session-ended');
+  assert.equal(await streams[0].next(), undefined);
+  assert.equal(checks.get(first), 3);
+  assert.equal(checks.get(second), 3);
+  assert.equal(reads.get(first), 2);
+  assert.equal(reads.get(second), 2);
+
+  state.revision = 3;
+  notify(3);
+  assert.equal((await streams[1].next()).state.revision, 3);
+  assert.equal(reads.get(first), 2, 'A revoked session must never receive another state.');
+  assert.equal(reads.get(second), 3);
+});
+
+test('SSE falls back to periodic scoped reads after a failed Firestore revision listener', async context => {
+  const { state, profiles, reads, origin, fail } = await realtime(context);
+  const uid = profiles[0].id;
+  const first = await openStream(context, origin, uid);
+  assert.equal((await first.next()).state.revision, 1);
+  fail(new Error('Listener stopped.'));
+  assert.equal(await first.next(), undefined);
+  const reconnected = await openStream(context, origin, uid);
+  assert.equal((await reconnected.next()).state.revision, 1);
+  assert.equal(reads.get(uid), 2);
+
+  state.revision = 2;
+  context.mock.timers.tick(60_000);
+  assert.equal((await reconnected.next()).state.revision, 2);
+  assert.equal(reads.get(uid), 3, 'A failed listener must not leave clients on a stale cached revision.');
+});
+
+test('public legal aliases serve only allowed static files and reject encoded traversal', async context => {
+  const staticDirectory = await mkdtemp(join(tmpdir(), 'hospital-http-'));
+  context.after(async () => {
+    assert.ok(staticDirectory.startsWith(resolve(tmpdir()) + sep) && basename(staticDirectory).startsWith('hospital-http-'));
+    await rm(staticDirectory, { recursive: true, force: true });
+  });
+  await mkdir(join(staticDirectory, 'legal'));
+  await Promise.all([
+    writeFile(join(staticDirectory, 'legal', 'privacidade.html'), '<!doctype html><title>Privacidade</title>'),
+    writeFile(join(staticDirectory, 'legal', 'exclusao.html'), '<!doctype html><title>Exclusão</title>'),
+    writeFile(join(staticDirectory, 'legal', 'legal.css'), 'body { color: navy; }'),
+    writeFile(join(staticDirectory, '.env'), 'PRIVATE_TEST_SENTINEL'),
+  ]);
+  const origin = await launch(context, { staticDirectory });
+  for (const [path, marker] of [['/privacidade', 'Privacidade'], ['/exclusao', 'Exclusão'], ['/legal/privacidade.html', 'Privacidade']]) {
+    const response = await fetch(origin + path);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /^text\/html/);
+    assert.ok((await response.text()).includes(marker));
+  }
+  const style = await fetch(origin + '/legal/legal.css');
+  assert.equal(style.status, 200);
+  assert.match(style.headers.get('content-type'), /^text\/css/);
+  await style.arrayBuffer();
+  const head = await fetch(origin + '/exclusao', { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), '');
+  for (const path of ['/legal/%2e%2e%2f.env', '/legal/%2e%2e%5c.env', '/server/http.mjs', '/.env', '/legal/private.json']) {
+    const response = await fetch(origin + path);
+    assert.equal(response.status, 404, path);
+    assert.ok(!(await response.text()).includes('PRIVATE_TEST_SENTINEL'));
+  }
+});
