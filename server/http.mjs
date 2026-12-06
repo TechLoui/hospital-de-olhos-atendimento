@@ -182,7 +182,7 @@ function cleanAction(input) {
     case 'close':
       return { type, id: id(input.id), categoryId: id(input.categoryId), notes: string(input.notes ?? '', 1000) };
     case 'transfer':
-      return { type, id: id(input.id), departmentId: id(input.departmentId) };
+      return { type, id: id(input.id), departmentId: id(input.departmentId), notes: string(input.notes ?? '', 1000) };
     case 'setPresence':
       return { type, status: string(input.status, 20, true) };
     case 'updateLead':

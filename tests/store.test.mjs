@@ -428,6 +428,64 @@ test('blocks human sends outside the WhatsApp window without creating an outbox 
   assert.deepEqual(db.collectionRows(`${root}/whatsappOutbox`), []);
 });
 
+test('transfer context persists in the internal transcript without creating any WhatsApp send', async () => {
+  const db = firestoreFixture();
+  const store = createStore(db);
+  await store.init(bootstrap);
+  await store.act('system', inbound('wamid.transfer-notes', { optionId: 'menu-exames' }));
+  const [conversation] = (await store.read(bootstrap.id)).conversations;
+  await store.act(bootstrap.id, { type: 'claim', id: conversation.id });
+  const before = db.collectionRows(`${root}/whatsappOutbox`);
+  await store.act(bootstrap.id, { type: 'transfer', id: conversation.id, departmentId: 'recepcao', notes: '  Confirmar o horário solicitado.  ' });
+  const detail = await store.readConversation(bootstrap.id, conversation.id);
+  assert.equal(detail.departmentId, 'recepcao');
+  assert.equal(detail.status, 'queued');
+  assert.equal(detail.messages.at(-1).from, 'system');
+  assert.equal(detail.messages.at(-1).text, 'Contexto da transferência: Confirmar o horário solicitado.');
+  assert.deepEqual(db.collectionRows(`${root}/whatsappOutbox`), before);
+});
+
+test('concurrent category deactivations commit only while another active reason remains', async () => {
+  const db = firestoreFixture();
+  const store = createStore(db);
+  await store.init(bootstrap);
+  const categories = (await store.read(bootstrap.id)).categories;
+  for (const category of categories.slice(2)) await store.act(bootstrap.id, { type: 'saveCategory', category: { id: category.id, active: false } });
+  const results = await Promise.allSettled(categories.slice(0, 2).map(category => store.act(bootstrap.id, { type: 'saveCategory', category: { id: category.id, active: false } })));
+  assert.equal(results.filter(item => item.status === 'fulfilled').length, 1);
+  assert.equal(results.filter(item => item.status === 'rejected').length, 1);
+  assert.equal((await store.read(bootstrap.id)).categories.filter(item => item.active).length, 1);
+});
+
+test('department deactivation checks active AI topics from shared metadata in the transaction', async () => {
+  const db = firestoreFixture();
+  const store = createStore(db);
+  await store.init(bootstrap);
+  let state = await store.act(bootstrap.id, { type: 'saveDepartment', department: { name: 'Retornos', active: true } });
+  const department = state.departments.find(item => item.name === 'Retornos');
+  state = await store.act(bootstrap.id, { type: 'saveTopic', topic: { name: 'Retorno', keywords: ['retorno'], departmentId: department.id, active: true } });
+  const topic = state.automation.topics.find(item => item.name === 'Retorno');
+  await assert.rejects(store.act(bootstrap.id, { type: 'saveDepartment', department: { id: department.id, active: false } }), /assuntos ativos/);
+  assert.equal((await store.read(bootstrap.id)).departments.find(item => item.id === department.id).active, true);
+  await store.act(bootstrap.id, { type: 'saveTopic', topic: { ...topic, active: false } });
+  state = await store.act(bootstrap.id, { type: 'saveDepartment', department: { id: department.id, active: false } });
+  assert.equal(state.departments.find(item => item.id === department.id).active, false);
+});
+
+test('retiring a department requires reassigning active team members who have no other active department', async () => {
+  const db = firestoreFixture();
+  const store = createStore(db);
+  await store.init(bootstrap);
+  let state = await store.act(bootstrap.id, { type: 'saveDepartment', department: { name: 'Setor temporário', active: true } });
+  const department = state.departments.find(item => item.name === 'Setor temporário');
+  const user = { id: 'temporary-agent', name: 'Atendente de teste', email: 'temporary@example.test', role: 'agent', active: true, departmentIds: [department.id] };
+  await store.act(bootstrap.id, { type: 'saveUser', user }, { allowCreateWithId: true });
+  await assert.rejects(store.act(bootstrap.id, { type: 'saveDepartment', department: { id: department.id, active: false } }), /departamentos da equipe/);
+  await store.act(bootstrap.id, { type: 'saveUser', user: { ...user, departmentIds: ['exames'] } });
+  state = await store.act(bootstrap.id, { type: 'saveDepartment', department: { id: department.id, active: false } });
+  assert.equal(state.departments.find(item => item.id === department.id).active, false);
+});
+
 test('stores avatar bytes separately, syncs read notifications, and preserves both on a user edit', async () => {
   const db = firestoreFixture();
   const store = createStore(db);

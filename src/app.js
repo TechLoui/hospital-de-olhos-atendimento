@@ -1,6 +1,6 @@
 import { initialState, applyAction, can, currentUser, getVisibleConversations, getVisibleLeads } from './operations.js';
 import { icon, esc, avatar, fmtDate } from './ui.js';
-import { renderInbox, renderOperationModal } from './inbox.js';
+import { renderInbox, renderOperationModal, renderClosureOutcome, renderTransferOutcome } from './inbox.js';
 import { getAdminLeadResults, renderAdmin, renderAdminModal } from './admin-views.js';
 import { renderDashboard } from './dashboard.js';
 import { discoverProduction, productionClient, watchProductionState } from './production-client.js';
@@ -10,6 +10,7 @@ import { renderAutomation, renderAutomationModal } from './automation-views.js';
 import { prepareMetaBusiness } from './meta-connect.js';
 import { createPageMotion } from './page-identity.js';
 import { createReplyDrafts } from './reply-drafts.js';
+import { processFormIssue } from './processes.js';
 
 const root = document.querySelector('#app');
 const modal = document.querySelector('#modal');
@@ -753,6 +754,32 @@ function firstInvalid(container) {
   return Array.from(container.querySelectorAll('input,select,textarea')).find(control => !control.validity.valid);
 }
 
+function processFeedback(form, currentStep) {
+  const data = new FormData(form);
+  const issue = processFormIssue(form.dataset.form, { ...Object.fromEntries(data), departmentIds: data.getAll('departmentIds') }, state);
+  if (!issue) return true;
+  const field = form.querySelector(`[name="${issue.field}"]:not(:disabled)`) ?? form.querySelector('[name="role"]');
+  const step = field?.closest('[data-step]');
+  if (!step || (currentStep && currentStep !== step)) return true;
+  showWizardStep(form, wizardSteps(form).indexOf(step));
+  const feedback = step.querySelector('[data-process-feedback]');
+  if (feedback) { feedback.textContent = issue.message; feedback.hidden = false; }
+  field.focus();
+  return false;
+}
+
+function updateOperationOutcome(form) {
+  const closure = form.querySelector('[data-closure-outcome]');
+  if (closure) closure.innerHTML = renderClosureOutcome(state, form.elements.categoryId.value);
+  const transfer = form.querySelector('[data-transfer-outcome]');
+  if (transfer) transfer.innerHTML = renderTransferOutcome(state, form.elements.departmentId.value);
+}
+
+for (const type of ['input', 'change']) document.addEventListener(type, event => {
+  for (const feedback of event.target.form?.querySelectorAll('[data-process-feedback]') ?? []) feedback.hidden = true;
+  if (type === 'change' && event.target.form?.matches('[data-form="close"],[data-form="transfer"]')) updateOperationOutcome(event.target.form);
+});
+
 function validateWizard(form) {
   const steps = wizardSteps(form);
   if (!steps.length) return true;
@@ -761,7 +788,7 @@ function validateWizard(form) {
     return false;
   }
   const invalid = firstInvalid(form);
-  if (!invalid) return true;
+  if (!invalid) return processFeedback(form);
   const index = steps.findIndex(step => step.contains(invalid));
   if (index >= 0) showWizardStep(form, index);
   invalid.reportValidity();
@@ -775,7 +802,9 @@ function moveWizard(form, direction) {
   if (index < 0 || next < 0 || next >= steps.length) return;
   const invalid = direction > 0 && firstInvalid(steps[index]);
   if (invalid) { invalid.reportValidity(); return; }
+  if (direction > 0 && !processFeedback(form, steps[index])) return;
   if (root.contains(form)) form.dataset.edited = '';
+  updateOperationOutcome(form);
   showWizardStep(form, next);
   steps[next].querySelector('.wizard-step-title')?.focus();
 }
@@ -929,6 +958,7 @@ document.addEventListener('click', async e => {
       case 'menu': setMobileMenu(!view.menu); break;
       case 'modal': openModal(modalName,id); break;
       case 'close-modal': modal.close(); break;
+      case 'next-conversation': go('inbox', id); break;
       case 'conversation':
         if (modal.open) modal.close();
         if (view.page !== 'inbox') go('inbox',id);
@@ -1114,7 +1144,12 @@ document.addEventListener('submit', async e => {
       if (composer?.form.elements.id.value === id && composer.value === v.text) composer.value = '';
     },
     close: async () => { await update({type:'close',id,categoryId:v.categoryId,notes:v.notes}); view.tab = 'all'; return state.leads.some(l => l.conversationId === id) ? 'Atendimento encerrado e lead encaminhado.' : 'Atendimento encerrado.'; },
-    transfer: async () => { await update({type:'transfer',id,departmentId:v.departmentId}); view.tab = 'all'; return 'Atendimento transferido.'; },
+    transfer: async () => {
+      await update({type:'transfer',id,departmentId:v.departmentId,notes:v.notes});
+      view.tab = 'all';
+      if (!getVisibleConversations(state).some(conversation => conversation.id === view.selected)) view.selected = null;
+      return 'Atendimento transferido com o histórico preservado.';
+    },
     profile: async () => { await update({type:'switchUser',id}); switchProfile = true; return 'Perfil de demonstração atualizado.'; },
     presence: async () => { await update({type:'setPresence',status:v.status}); return 'Disponibilidade atualizada.'; },
     user: async () => { await update({type:'saveUser',user:{...v,capacity:v.capacity ? Number(v.capacity) : undefined,active:v.active === 'true',departmentIds:fd.getAll('departmentIds')}}); return 'Usuário salvo.'; },

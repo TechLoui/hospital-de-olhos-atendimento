@@ -8,7 +8,7 @@ const DAY = 86_400_000;
 const MAX_PHOTO_BYTES = 512 * 1024;
 const SYSTEM = 'system';
 const openActions = new Set(['receive', 'claim', 'close', 'transfer', 'setPresence', 'saveUser', 'saveDepartment', 'saveSettings']);
-const teamActions = new Set(['receive', 'close', 'transfer', 'setPresence', 'saveUser', 'saveSettings']);
+const teamActions = new Set(['receive', 'close', 'transfer', 'setPresence', 'saveUser', 'saveDepartment', 'saveSettings']);
 const conversationActions = new Set(['claim', 'reply', 'close', 'transfer']);
 const actionPermissions = {
   claim: 'operate', reply: 'operate', close: 'operate', transfer: 'operate', setPresence: 'operate',

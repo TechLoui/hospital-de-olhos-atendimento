@@ -499,5 +499,18 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   const blocked = (await request('/api/conversations/' + mediaTicket.id, { cookie: adminCookie })).conversation;
   assert.equal(blocked.threadOwned, false);
   await action(adminCookie, { type: 'reply', id: mediaTicket.id, text: 'Bloqueado por outro provedor' }, 409);
+
+  // Validate the transfer form's new context through HTTP and real local Firestore.
+  const transferPhone = '5559' + run.slice(-9);
+  await send(webhookBody(choice(transferPhone, 7), 'Contato de transferência'));
+  const transferTicket = (await request('/api/state', { cookie: adminCookie })).state.conversations.find(item => item.phone === transferPhone);
+  await action(adminCookie, { type: 'claim', id: transferTicket.id });
+  const jobsBeforeTransfer = (await meta.collection('whatsappOutbox').get()).size;
+  await action(adminCookie, { type: 'transfer', id: transferTicket.id, departmentId: 'exames', notes: 'Confirmar o encaminhamento combinado.' });
+  const transferred = (await request('/api/conversations/' + transferTicket.id, { cookie: adminCookie })).conversation;
+  assert.equal(transferred.departmentId, 'exames');
+  assert.equal(transferred.messages.at(-1).from, 'system');
+  assert.equal(transferred.messages.at(-1).text, 'Contexto da transferência: Confirmar o encaminhamento combinado.');
+  assert.equal((await meta.collection('whatsappOutbox').get()).size, jobsBeforeTransfer, 'Internal handover context must not create a patient message.');
   await request('/api/state', { status: 401 });
 });

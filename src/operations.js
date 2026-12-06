@@ -1,3 +1,5 @@
+import { departmentDependencies, lastCategoryError, userDepartmentError } from './processes.js';
+
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const roles = ['admin', 'supervisor', 'agent'];
@@ -212,6 +214,7 @@ function closeConversation(state, action, at) {
   const conversation = findConversation(state, action.id, 'active');
   const category = state.categories.find((item) => item.id === action.categoryId && item.active);
   if (!category) fail('Selecione o motivo do encerramento.');
+  if (clean(action.notes).length > 1000) fail('O resumo pode ter até 1000 caracteres.');
   conversation.status = 'closed';
   conversation.closedAt = at;
   conversation.categoryId = category.id;
@@ -237,9 +240,12 @@ function transfer(state, action, at) {
   }
   const department = activeDepartment(state, action.departmentId);
   if (!department || department.id === conversation.departmentId) fail('Selecione outro departamento ativo.');
+  const notes = clean(action.notes);
+  if (notes.length > 1000) fail('O contexto da transferência pode ter até 1000 caracteres.');
   conversation.departmentId = department.id;
   requeue(conversation, at);
   systemMessage(conversation, `Atendimento transferido para ${department.name}.`, at);
+  if (notes) systemMessage(conversation, `Contexto da transferência: ${notes}`, at);
   record(state, `${conversation.name}: atendimento transferido para ${department.name}.`, at);
   dispatchQueue(state, at);
 }
@@ -261,7 +267,8 @@ function saveUser(state, draft, at, allowCreateWithId) {
   if (state.users.some((user) => user.id !== previous?.id && user.email.toLowerCase() === email)) fail('Já existe um usuário com este e-mail.');
   if (!roles.includes(role) || !presence.includes(status)) fail('Selecione um perfil e uma disponibilidade válidos.');
   if (previous?.id === state.currentUserId && (!active || role !== 'admin')) fail('Seu próprio acesso administrativo precisa permanecer ativo.');
-  if (active && role !== 'admin' && !departmentIds.length) fail('Selecione pelo menos um departamento.');
+  const departmentError = userDepartmentError(state, { role, active, departmentIds });
+  if (departmentError) fail(departmentError);
   if (departmentIds.some((id) => !activeDepartment(state, id) && !previous?.departmentIds.includes(id))) {
     fail('Selecione apenas departamentos ativos.');
   }
@@ -304,11 +311,7 @@ function saveDepartment(state, draft, at) {
     fail('Já existe um departamento com este nome.');
   }
   if (previous?.active && !active) {
-    const inUse = state.conversations.some((item) => item.departmentId === previous.id && item.status !== 'closed')
-      || state.flow.fallbackDepartmentId === previous.id
-      || state.flow.options.some((item) => item.departmentId === previous.id)
-      || state.categories.some((item) => item.active && item.leadDepartmentId === previous.id);
-    if (inUse) fail('Antes de desativar, redirecione os atendimentos abertos e remova o departamento dos fluxos e motivos de encerramento.');
+    if (departmentDependencies(state, previous.id).length) fail('Antes de desativar, redirecione os atendimentos abertos, atualize os departamentos da equipe e remova os vínculos do pré-atendimento, dos motivos de encerramento e dos assuntos ativos de automação.');
   }
   const department = { id: previous?.id ?? uid(), name, description, color, active };
   if (previous) state.departments[state.departments.indexOf(previous)] = department;
@@ -323,6 +326,8 @@ function saveCategory(state, draft, at) {
   const name = clean(draft.name ?? previous?.name);
   const active = draft.active ?? previous?.active ?? true;
   const leadDepartmentId = (Object.hasOwn(draft, 'leadDepartmentId') ? draft.leadDepartmentId : previous?.leadDepartmentId) || null;
+  const lastReasonError = lastCategoryError(state, { id: previous?.id, active });
+  if (lastReasonError) fail(lastReasonError);
   if (!name) fail('Informe o nome do motivo.');
   if (leadDepartmentId && active && !activeDepartment(state, leadDepartmentId)) {
     fail('Selecione um departamento ativo para encaminhar o lead.');

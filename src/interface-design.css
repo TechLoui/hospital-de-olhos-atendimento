@@ -1,4 +1,21 @@
 /* Editorial layout and finite decorative motion. Operational state stays in the UI. */
+.process-outcome { display: flex; align-items: flex-start; gap: 14px; padding: 19px; margin-bottom: 20px; background: var(--surface-soft); border: 1px solid var(--border); border-radius: 12px; }
+.process-outcome-icon { display: grid; place-items: center; flex: 0 0 39px; width: 39px; height: 39px; border-radius: 10px; color: var(--primary); background: var(--surface); border: 1px solid var(--border); }
+.process-outcome > div { min-width: 0; }
+.process-outcome strong { display: block; font-size: 1rem; line-height: 1.4; color: var(--ink); overflow-wrap: anywhere; }
+.process-outcome p,.process-outcome small,.process-outcome-hint,.process-field-hint { font-size: .875rem; line-height: 1.65; color: var(--muted); }
+.process-outcome p { margin-top: 6px; }
+.process-outcome small { display: block; margin-top: 11px; padding-top: 11px; border-top: 1px solid var(--border); }
+.process-feedback { margin: 0 0 16px; padding: 12px 15px; border: 1px solid color-mix(in srgb, var(--danger, #b45345) 32%, var(--border)); border-radius: 9px; background: var(--surface-soft); color: var(--ink); font-size: .875rem; line-height: 1.6; }
+.process-dependencies { padding: 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-soft); }
+.process-dependencies h4 { display: flex; align-items: center; gap: 9px; font-size: .9375rem; font-weight: 650; }
+.process-dependencies > p { margin-top: 7px; color: var(--muted); font-size: .875rem; line-height: 1.6; }
+.process-dependencies ul { list-style: none; padding: 0; margin: 13px 0 0; }
+.process-dependencies li { display: grid; grid-template-columns: 27px minmax(0,1fr); gap: 9px; padding: 9px 0; border-top: 1px solid var(--border); font-size: .875rem; line-height: 1.5; }
+.process-dependencies li strong { color: var(--primary); font-variant-numeric: tabular-nums; }
+.lente-shell .chat-readonly-closed { flex-wrap: wrap; gap: 12px; }
+.lente-shell .chat-readonly-closed > span { flex: 1 1 180px; }
+.lente-shell .chat-readonly-closed .btn { flex-shrink: 0; }
 :root {
   --ui-ease: cubic-bezier(.2, .7, .25, 1);
   --ui-paper-shadow: 0 8px 28px #19394d06;

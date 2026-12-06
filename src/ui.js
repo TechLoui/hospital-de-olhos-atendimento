@@ -84,6 +84,7 @@ export function wizardForm(name, steps, submitLabel, { id = '', inline = false }
     </div>
     ${steps.map(([title, fields], index) => `<section class="wizard-step" data-step${index ? ' hidden' : ''}>
       <h3 tabindex="-1" class="wizard-step-title">${esc(title)}</h3>
+      <p class="process-feedback" data-process-feedback role="alert" hidden></p>
       <div class="wizard-fields">${fields}</div>
       <div class="wizard-actions">
         ${index ? '<button type="button" class="btn btn-secondary" data-step-prev>Voltar</button>' : inline ? '' : '<button type="button" class="btn btn-secondary" data-action="close-modal">Cancelar</button>'}

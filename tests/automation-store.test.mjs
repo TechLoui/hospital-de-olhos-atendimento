@@ -190,11 +190,14 @@ test('a classifier failure after agent closure never rolls back closure, new lea
   assert.equal(created.classification, undefined);
 });
 
-test('classification cannot commit a stale topic destination deactivated while the classifier was running', async () => {
+test('classification cannot commit a destination retired while the classifier was running', async () => {
   for (const automatic of [false, true]) {
     let current;
     let destinationId;
     const classifier = { async classify() {
+      // Retiring a department now requires disabling its active topic first.
+      // An in-flight classification must still reject the earlier destination.
+      await current.store.act(admin.id, { type: 'saveTopic', topic: { id: current.topicId, active: false } });
       await current.store.act(admin.id, { type: 'saveDepartment', department: { id: destinationId, active: false } });
       return { topicId: current.topicId, source: 'rules', confidence: 1, matchedKeywords: ['resultado'] };
     } };

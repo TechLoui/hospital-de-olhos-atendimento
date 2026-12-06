@@ -1,6 +1,7 @@
 import { can, getMetrics, getVisibleLeads } from './operations.js';
 import { avatar, badge, esc, fmtDate, icon, selectOptions, wizardForm } from './ui.js';
 import { renderSectionArt } from './page-identity.js';
+import { departmentDependencies } from './processes.js';
 
 const roles = {
   admin: ['Administrador', 'purple', 'shield', 'Gerencia acessos, fluxos, canais e configurações da operação.'],
@@ -577,7 +578,7 @@ function userModal(state, id) {
       ${field('Perfil', `<select name="role" required>${selectOptions(roleOptions, user?.role ?? 'agent')}</select>`)}
       ${field('Acesso à plataforma', `<select name="active">${selectOptions(yesNo, String(user?.active ?? true))}</select>`)}
     </div>
-    <fieldset class="admin-checklist"><legend>Departamentos</legend>${checkboxes || '<p>Nenhum departamento disponível.</p>'}</fieldset>`],
+    <fieldset class="admin-checklist"><legend>Departamentos</legend>${checkboxes || '<p>Nenhum departamento disponível.</p>'}</fieldset><p class="process-field-hint">Atendentes e supervisores com acesso ativo precisam de pelo menos um departamento ativo.</p>`],
     ['Disponibilidade e capacidade', `<div class="form-grid">
       ${field('Presença', `<select name="status" required>${selectOptions(presenceOptions, user?.status ?? 'offline')}</select>`)}
       ${field('Capacidade simultânea', `<input name="capacity" type="number" min="1" max="20" placeholder="${state.settings.capacity}" value="${user?.capacity ?? ''}">`, 'Novos usuários recebem o limite do hospital como valor inicial.')}
@@ -589,13 +590,15 @@ function userModal(state, id) {
 
 function departmentModal(state, id) {
   const department = state.departments.find((candidate) => candidate.id === id);
+  const dependencies = department ? departmentDependencies(state, department.id) : [];
+  const dependencyCard = dependencies.length ? `<div class="process-dependencies"><h4>${icon('building', 18)} Vínculos do departamento</h4><p>Antes de desativar, resolva estes vínculos:</p><ul>${dependencies.map(item => `<li><strong>${item.count}</strong><span>${esc(item.label)}</span></li>`).join('')}</ul></div>` : '';
   const fields = [
     ['Identificação', `${field('Nome do departamento', `<input name="name" required maxlength="80" value="${esc(department?.name ?? '')}">`)}
       ${field('Descrição', `<textarea name="description" rows="3" maxlength="300">${esc(department?.description ?? '')}</textarea>`)}`],
     ['Cor e status', `<div class="form-grid">
       ${field('Cor de identificação', `<input name="color" type="color" value="${colorValue(department?.color)}">`)}
       ${field('Status', `<select name="active">${selectOptions(yesNo, String(department?.active ?? true))}</select>`)}
-    </div>`],
+    </div>${dependencyCard}`],
   ];
   return modal(department ? 'Editar departamento' : 'Novo departamento', 'Configure a identificação da fila de atendimento.',
     wizardForm('department', fields, department ? 'Salvar alterações' : 'Criar departamento', { id: department?.id }));

@@ -9,6 +9,24 @@ import { initialState } from '../src/operations.js';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+test('HTTP transfer preserves bounded internal context and rejects invalid notes before committing', async context => {
+  const state = { ...initialState(), revision: 1 };
+  const actions = [];
+  const origin = await launch(context, {
+    accounts: { async verify() { return state.users.find(user => user.id === 'admin'); } },
+    store: { subscribe: () => () => {}, async act(uid, action) { actions.push({ uid, action }); return state; } },
+  });
+  const request = notes => fetch(origin + '/api/actions', {
+    method: 'POST', headers: { Origin: 'http://127.0.0.1', Cookie: 'ho_local_session=admin', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'transfer', id: 'ativo-4', departmentId: 'exames', notes }),
+  });
+  assert.equal((await request('Conferir o pedido recebido.')).status, 200);
+  assert.deepEqual(actions[0], { uid: 'admin', action: { type: 'transfer', id: 'ativo-4', departmentId: 'exames', notes: 'Conferir o pedido recebido.' } });
+  assert.equal((await request('x'.repeat(1001))).status, 400);
+  assert.equal((await request({ forged: 'payload' })).status, 400);
+  assert.equal(actions.length, 1);
+});
+
 async function launch(context, options = {}) {
   const server = createHospitalServer({
     store: { subscribe: () => () => {} }, accounts: {},

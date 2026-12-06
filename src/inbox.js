@@ -194,6 +194,8 @@ function inboxConversation({ state, actor, selected, visible, departmentName, to
   const canReply = canOperate && !observe && !ownerBlocked && (!whatsapp || Date.now() - new Date(selected.lastInboundAt).valueOf() < day);
   const owner = state.users.find((user) => user.id === selected.agentId);
   const reason = state.categories.find((category) => category.id === selected.categoryId);
+  const next = visible.filter(item => item.id !== selected.id && item.status === 'active' && item.agentId === actor.id)
+    .sort((left, right) => Date.parse(left.assignedAt ?? left.createdAt) - Date.parse(right.assignedAt ?? right.createdAt))[0];
   const [noticeIcon, notice] = replyNotice({ conversation: selected, canOperate, whatsapp, atCapacity, mayClaim });
   return `<article class="conversation-view" aria-labelledby="inbox-contact-title">
     <header class="conversation-head">
@@ -228,7 +230,9 @@ function inboxConversation({ state, actor, selected, visible, departmentName, to
       <input type="hidden" name="id" value="${esc(selected.id)}"><label class="sr-only" for="message">Mensagem</label>
       <input id="message" name="text" required maxlength="2000" autocomplete="off" placeholder="Digite sua mensagem…">
       <button type="submit" class="btn btn-primary" aria-label="Enviar mensagem">${icon('send', 18)}<span>Enviar</span></button>
-    </form>` : `<div class="chat-readonly">${icon(observe || ownerBlocked ? 'lock' : noticeIcon, 17)}<span>${observe ? 'Canal em observação. As mensagens recebidas ficam visíveis; o envio está desabilitado.' : ownerBlocked ? 'Esta conversa está sob controle de outro provedor. O envio está bloqueado.' : notice}</span></div>`}
+    </form>` : `<div class="chat-readonly${selected.status === 'closed' ? ' chat-readonly-closed' : ''}">${icon(observe || ownerBlocked ? 'lock' : noticeIcon, 17)}<span>${selected.status === 'closed' ? 'Atendimento encerrado. O histórico permanece disponível.' : observe ? 'Canal em observação. As mensagens recebidas ficam visíveis; o envio está desabilitado.' : ownerBlocked ? 'Esta conversa está sob controle de outro provedor. O envio está bloqueado.' : notice}</span>${selected.status === 'closed' ? next
+      ? `<button type="button" class="btn btn-primary" data-action="next-conversation" data-id="${esc(next.id)}">Próximo atendimento</button>`
+      : '<button type="button" class="btn btn-secondary" data-page="inbox" data-inbox-tab="queued">Ver fila</button>' : ''}</div>`}
   </article>`;
 }
 
@@ -268,7 +272,20 @@ export function renderInbox(state, view) {
 }
 
 const title = (label, copy) => `<div class="dialog-head"><div><h2 id="dialog-title">${label}</h2><p>${copy}</p></div><button type="button" class="icon-button" data-action="close-modal" aria-label="Fechar">${icon('x',20)}</button></div>`;
-const footer = (label, symbol) => `<div class="dialog-foot"><button type="button" class="btn btn-secondary" data-action="close-modal">Cancelar</button><button class="btn btn-primary">${icon(symbol,17)} ${label}</button></div>`;
+export function renderClosureOutcome(state, categoryId) {
+  const category = state.categories.find(item => item.id === categoryId && item.active);
+  if (!category) return '<p class="process-outcome-hint">Selecione o motivo na etapa anterior para conferir o resultado.</p>';
+  const department = state.departments.find(item => item.id === category.leadDepartmentId && item.active);
+  const automaticRouting = state.automation?.settings?.classificationEnabled && state.automation.settings.requireReview === false;
+  return `<div class="process-outcome"><span class="process-outcome-icon">${icon(department ? 'funnel' : 'check-circle', 21)}</span><div><strong>${department ? `Destino inicial do lead: ${esc(department.name)}` : 'Encerramento sem gerar lead'}</strong><p>${department ? 'Um novo lead será registrado para acompanhamento pela equipe deste departamento.' : 'O motivo ficará no histórico e nos relatórios deste atendimento.'}</p>${department && automaticRouting ? '<p>A automação de assuntos está ativa e pode ajustar o destino do lead.</p>' : ''}<small>A vaga liberada volta à distribuição automática da fila.</small></div></div>`;
+}
+
+export function renderTransferOutcome(state, departmentId) {
+  const department = state.departments.find(item => item.id === departmentId && item.active);
+  if (!department) return '<p class="process-outcome-hint">Escolha o departamento na etapa anterior.</p>';
+  return `<div class="process-outcome"><span class="process-outcome-icon">${icon('transfer', 21)}</span><div><strong>Encaminhar para ${esc(department.name)}</strong><p>A distribuição automática tentará atribuir a conversa à equipe disponível. Se não houver capacidade, o atendimento aguardará na fila do destino.</p><small>O histórico e o contexto da transferência acompanham a conversa.</small></div></div>`;
+}
+
 export function renderOperationModal(name,state,id) {
   const c = state.conversations.find(item => item.id === id);
   if (name === 'simulate') {
@@ -294,12 +311,13 @@ export function renderOperationModal(name,state,id) {
     return title('Encerrar atendimento',`Registre o resultado da conversa com ${esc(c.name)}.`) +
       wizardForm('close', [
         ['Classificação', `<label class="field"><span>Motivo do encerramento</span><select name="categoryId" required>${selectOptions([['','Selecione um motivo'],...categories.map(k => [k.id,k.name])],'')}</select><small>Motivos com destino configurado encaminham um lead automaticamente.</small></label>`],
-        ['Resumo', '<label class="field"><span>Resumo do atendimento (opcional)</span><textarea name="notes" rows="3" maxlength="1000" placeholder="Orientações enviadas e retorno solicitado."></textarea></label>'],
+        ['Conferir e encerrar', `<div data-closure-outcome>${renderClosureOutcome(state)}</div><label class="field"><span>Resumo do atendimento (opcional)</span><textarea name="notes" rows="3" maxlength="1000" placeholder="Orientações enviadas e retorno solicitado."></textarea></label>`],
       ], 'Encerrar atendimento', { id: c.id });
   }
-  if (name === 'transfer') return `${title('Transferir atendimento',`Escolha o departamento que vai assumir a conversa com ${esc(c.name)}.`)}
-    <form data-form="transfer"><input type="hidden" name="id" value="${esc(c.id)}"><div class="dialog-body form-grid">
-      <label class="field span-2"><span>Departamento de destino</span><select name="departmentId" required>${selectOptions([['','Selecione um departamento'],...state.departments.filter(d => d.active && d.id !== c.departmentId).map(d => [d.id,d.name])],'')}</select></label>
-    </div>${footer('Transferir','transfer')}</form>`;
+  if (name === 'transfer') return title('Transferir atendimento', `Encaminhe a conversa com ${esc(c.name)} e deixe o contexto para a próxima equipe.`) +
+    wizardForm('transfer', [
+      ['Departamento de destino', `<label class="field"><span>Encaminhar para</span><select name="departmentId" required>${selectOptions([['','Selecione um departamento'],...state.departments.filter(d => d.active && d.id !== c.departmentId).map(d => [d.id,d.name])],'')}</select></label>`],
+      ['Contexto e confirmação', `<div data-transfer-outcome>${renderTransferOutcome(state)}</div><label class="field"><span>Contexto para a próxima equipe (opcional)</span><textarea name="notes" rows="3" maxlength="1000" placeholder="O que foi tratado e qual é a próxima ação esperada."></textarea><small>Este registro fica no histórico interno; não é enviado ao contato.</small></label>`],
+    ], 'Confirmar transferência', { id: c.id });
   return '';
 }
