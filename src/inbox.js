@@ -1,6 +1,7 @@
 
 import { currentUser, getVisibleConversations, can } from './operations.js';
 import { icon, esc, avatar, selectOptions, fmtDate, fmtTime, wizardForm } from './ui.js';
+import { renderSectionArt } from './page-identity.js';
 
 const statuses = { active: 'Em atendimento', queued: 'Na fila', closed: 'Encerrado' };
 const tabs = [['all', 'Todos'], ['queued', 'Fila'], ['active', 'Em curso'], ['closed', 'Encerrados']];
@@ -252,7 +253,7 @@ export function renderInbox(state, view) {
     ? `<button type="button" class="btn btn-secondary" data-action="modal" data-modal="simulate">${icon('plus', 15)} Simular atendimento</button>` : '';
   return `<div class="lente-inbox-page">
     <header class="page-head inbox-page-head">
-      <h1>Caixa de entrada</h1>
+      <div class="section-heading">${renderSectionArt('inbox')}<div><h1>Caixa de entrada</h1><p class="page-description">Conversas e fila dos seus departamentos.</p></div></div>
       ${actions ? `<div class="page-actions">${actions}</div>` : ''}
     </header>
     <section class="inbox-layout panel${view.selected && selected ? ' inbox-mobile-open' : ''}" aria-label="Conversas e atendimento">

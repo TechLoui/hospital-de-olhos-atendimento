@@ -12,6 +12,7 @@ const contentTypes = {
   '.js': 'text/javascript; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webp': 'image/webp',
   '.woff2': 'font/woff2',
 };
 const idPattern = /^[a-zA-Z0-9_-]{1,128}$/;

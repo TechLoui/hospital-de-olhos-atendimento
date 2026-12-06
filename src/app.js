@@ -8,9 +8,11 @@ import { renderAccountProfile, renderLogin, renderPasswordDialog, renderPassword
 import { applyAutomationAction, classifyText, normalizeAutomation } from './automation.js';
 import { renderAutomation, renderAutomationModal } from './automation-views.js';
 import { prepareMetaBusiness } from './meta-connect.js';
+import { createPageMotion } from './page-identity.js';
 
 const root = document.querySelector('#app');
 const modal = document.querySelector('#modal');
+const pageMotion = createPageMotion();
 const iconSheet = new Image();
 iconSheet.onload = () => document.documentElement.classList.add('icon-sheet-ready');
 iconSheet.src = '/brand/icons-3d-v2.png';
@@ -77,6 +79,14 @@ const revealObserver = typeof IntersectionObserver === 'function' ? new Intersec
 }, { threshold: 0.06 }) : null;
 document.documentElement.classList.toggle('reveal-ready', Boolean(revealObserver && !reducedMotion.matches));
 let lastRevealPage;
+reducedMotion.addEventListener('change', () => {
+  document.documentElement.classList.toggle('reveal-ready', Boolean(revealObserver && !reducedMotion.matches));
+  if (reducedMotion.matches) {
+    root.classList.remove('is-page-entering');
+    revealObserver?.disconnect();
+    root.querySelectorAll('.reveal').forEach(node => node.classList.add('is-visible'));
+  }
+});
 
 function revealContent() {
   revealObserver?.disconnect();
@@ -116,6 +126,7 @@ function clearAdminSession() {
   adminFilters.clear();
   leadDrafts.clear();
   preparedMetaConnection = undefined;
+  pageMotion.reset();
   delete view.campaignPreview;
 }
 const groups = [
@@ -324,6 +335,8 @@ function render(preserveSearch = false) {
   const cursor = preserveSearch ? document.activeElement?.selectionStart : null;
   const page = view.page === 'dashboard' ? renderDashboard(state, view.dashboardDays)
     : view.page === 'inbox' ? renderInbox(inboxState(),view) : renderAdminPage();
+  root.classList.toggle('is-page-entering', pageMotion.shouldEnter(view.page, reducedMotion.matches));
+  root.dataset.section = view.page;
   root.innerHTML = `<div class="app-shell lente-shell ${view.menu ? 'menu-open' : ''}">
     ${sidebar(actor,queued)}
     <button class="nav-scrim" data-action="menu" aria-hidden="true" tabindex="-1"></button>

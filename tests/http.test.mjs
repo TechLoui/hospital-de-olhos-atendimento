@@ -156,11 +156,14 @@ test('public legal aliases serve only allowed static files and reject encoded tr
     await rm(staticDirectory, { recursive: true, force: true });
   });
   await mkdir(join(staticDirectory, 'legal'));
+  await mkdir(join(staticDirectory, 'brand'));
+  const visualAsset = Buffer.from('RIFF\x04\x00\x00\x00WEBP');
   await Promise.all([
     writeFile(join(staticDirectory, 'legal', 'privacidade.html'), '<!doctype html><title>Privacidade</title>'),
     writeFile(join(staticDirectory, 'legal', 'exclusao.html'), '<!doctype html><title>Exclusão</title>'),
     writeFile(join(staticDirectory, 'legal', 'legal.css'), 'body { color: navy; }'),
     writeFile(join(staticDirectory, '.env'), 'PRIVATE_TEST_SENTINEL'),
+    writeFile(join(staticDirectory, 'brand', 'illustration.webp'), visualAsset),
   ]);
   const origin = await launch(context, { staticDirectory });
   for (const [path, marker] of [['/privacidade', 'Privacidade'], ['/exclusao', 'Exclusão'], ['/legal/privacidade.html', 'Privacidade']]) {
@@ -173,6 +176,10 @@ test('public legal aliases serve only allowed static files and reject encoded tr
   assert.equal(style.status, 200);
   assert.match(style.headers.get('content-type'), /^text\/css/);
   await style.arrayBuffer();
+  const visual = await fetch(origin + '/brand/illustration.webp');
+  assert.equal(visual.status, 200);
+  assert.equal(visual.headers.get('content-type'), 'image/webp');
+  assert.deepEqual(Buffer.from(await visual.arrayBuffer()), visualAsset);
   const head = await fetch(origin + '/exclusao', { method: 'HEAD' });
   assert.equal(head.status, 200);
   assert.equal(await head.text(), '');

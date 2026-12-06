@@ -1,5 +1,6 @@
 import { can, currentUser, getMetrics, getVisibleConversations } from './operations.js';
 import { esc, fmtDate, fmtTime, icon } from './ui.js';
+import { renderSectionArt } from './page-identity.js';
 
 const number = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
 const localDay = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeZone: 'America/Sao_Paulo' });
@@ -163,7 +164,7 @@ export function renderDashboard(state, days = 7) {
   const simulation = state.mode !== 'production' && can(state, 'simulate');
   return `<div class="dashboard lente-dashboard">
     <header class="page-head dashboard-head">
-      <div><p class="dashboard-hello">${esc(currentUser(state)?.name?.split(' ')[0] ?? 'Olá')}, acompanhe sua central</p><h1>Visão geral</h1><time datetime="${today}">${headingDate.format(now)}</time></div>
+      <div class="section-heading">${renderSectionArt('dashboard')}<div><p class="dashboard-hello">${esc(currentUser(state)?.name?.split(' ')[0] ?? 'Olá')}, acompanhe sua central</p><h1>Visão geral</h1><time datetime="${today}">${headingDate.format(now)}</time></div></div>
       <div class="page-actions">
         ${simulation ? `<button type="button" class="btn btn-secondary" data-action="modal" data-modal="simulate">${icon('plus', 15)} Simular atendimento</button>` : ''}
         <button type="button" class="btn btn-primary" data-page="inbox">${icon('inbox', 16)} Abrir caixa de entrada</button>

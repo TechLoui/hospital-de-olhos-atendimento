@@ -4,7 +4,8 @@ function authShell(title, description, content) {
   return `<main class="auth-page" id="main" tabindex="-1">
     <section class="auth-card" aria-labelledby="auth-heading">
       <div class="auth-intro">
-        <img src="/brand/mark-3d.svg" width="136" height="136" alt="">
+        <img class="auth-photo" src="/brand/scenes/optical-photo-v3.webp" width="1280" height="853" alt="" decoding="async">
+        <img class="auth-logo" src="/brand/mark-3d.svg" width="136" height="136" alt="">
         <p class="auth-hospital">Hospital de Olhos <span>de Rio Verde</span></p>
       </div>
       <div class="auth-content">

@@ -1,6 +1,7 @@
 import { can, getVisibleLeads } from './operations.js';
 import { getCampaignRecipientPreview } from './automation.js';
 import { badge, esc, fmtDate, icon, selectOptions, wizardForm } from './ui.js';
+import { renderSectionArt } from './page-identity.js';
 
 const field = (label, control, hint = '') => `<label class="field"><span>${esc(label)}</span>${control}${hint ? `<small>${esc(hint)}</small>` : ''}</label>`;
 const departmentName = (state, id) => state.departments.find(item => item.id === id)?.name ?? 'Sem destino';
@@ -126,8 +127,8 @@ export function renderAutomation({ state, view = {} }) {
   const campaigns = automation.campaigns ?? [];
   const activeTopics = topics.filter(topic => topic.active);
   return `<div class="lente-admin lente-admin-automation">
-    <header class="page-head admin-header"><div class="admin-header-copy"><span class="admin-page-context">Atendimento e relacionamento</span><h1>Automação e IA</h1><p class="page-description">Organize os assuntos das conversas e prepare o acompanhamento de cada contato.</p></div><div class="page-actions">${addButton('Novo assunto', 'topic')}</div></header>
-    <div class="automation-overview"><div>${icon('tag', 19)}<span><strong>${activeTopics.length}</strong> assuntos ativos</span></div><div>${icon('flow', 19)}<span>${automation.settings?.classificationEnabled ? 'Classificação ativada' : 'Classificação pausada'}</span></div><div>${icon('send', 19)}<span><strong>${campaigns.length}</strong> campanhas preparadas ou em rascunho</span></div></div>
+    <header class="page-head admin-header"><div class="section-heading">${renderSectionArt('automation')}<div class="admin-header-copy"><h1>Automação e IA</h1><p class="page-description">Organize os assuntos das conversas e prepare o acompanhamento de cada contato.</p></div></div><div class="page-actions">${addButton('Novo assunto', 'topic')}</div></header>
+    <div class="automation-overview"><div>${icon('tag', 19)}<span><strong>${activeTopics.length}</strong> assuntos ativos</span></div><div>${icon('flow', 19)}<span>${automation.settings?.classificationEnabled ? 'Classificação ativada' : 'Classificação pausada'}</span></div><div>${icon('send', 19)}<span><strong>${campaigns.length}</strong> campanhas cadastradas</span></div></div>
     ${panel('Assuntos e destinos', 'Os assuntos são definidos pelo hospital e identificam o motivo do contato.', topicRows(state, topics), '', 'automation-topics')}
     <div class="automation-two-columns">${panel('Como classificar', 'Escolha o método e o momento da revisão.', settingsPanel(state, automation))}${panel('Teste antes de ativar', 'Confira como uma mensagem de exemplo será classificada.', classificationTest(view, activeTopics.length > 0, automation, state.automationCapabilities))}</div>
     ${panel('Campanhas', 'Envios usam modelos aprovados e contatos com consentimento registrado.', campaignRows(state, campaigns), campaigns.length ? addButton('Novo rascunho', 'campaign') : '', 'automation-campaigns')}

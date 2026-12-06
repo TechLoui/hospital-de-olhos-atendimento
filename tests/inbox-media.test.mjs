@@ -17,6 +17,12 @@ function render(messages, id = 'case-1') {
   return renderInbox(state, { selected: id, tab: 'all', query: '', department: '' });
 }
 
+function transcript(html) {
+  const start = html.indexOf('id="chat-history"');
+  assert.ok(start >= 0, 'The selected conversation must include its transcript.');
+  return html.slice(start);
+}
+
 test('observe mode and known lost ownership keep conversation history visible without a reply composer', () => {
   const state = initialState();
   const at = new Date().toISOString();
@@ -76,7 +82,7 @@ test('documents and unsafe or unknown formats remain download-only with escaped 
   assert.ok(html.includes('&lt;img src=x&gt;.pdf'));
   assert.ok(html.includes('Nome &amp; observações'));
   assert.ok(html.includes('aria-label="Baixar documento: &lt;img src=x&gt;.pdf"'));
-  assert.ok(!html.includes('<img '));
+  assert.ok(!transcript(html).includes('<img '));
   assert.ok(!html.includes('<audio'));
   assert.ok(!html.includes('<iframe'));
   assert.equal((html.match(/class="chat-media-file"/g) ?? []).length, 3);
@@ -96,6 +102,6 @@ test('text messages, delivery labels, and old messages without a sequence ID ret
   assert.ok(html.includes('Entregue'));
   assert.ok(html.includes('datetime="2026-11-24T14:30:00.000Z"'));
   assert.ok(html.includes('Eco enviado no celular'));
-  assert.ok(!html.includes('<img '));
+  assert.ok(!transcript(html).includes('<img '));
   assert.ok(!html.includes('/messages/undefined/'));
 });

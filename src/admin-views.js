@@ -1,5 +1,6 @@
 import { can, getMetrics, getVisibleLeads } from './operations.js';
 import { avatar, badge, esc, fmtDate, icon, selectOptions, wizardForm } from './ui.js';
+import { renderSectionArt } from './page-identity.js';
 
 const roles = {
   admin: ['Administrador', 'purple', 'shield', 'Gerencia acessos, fluxos, canais e configurações da operação.'],
@@ -36,13 +37,13 @@ function modalButton(label, glyph, name, id = '', primary = false) {
 }
 
 function adminHeader(title, description, actions = '') {
-  const context = { 'Usuários e equipe': ['Pessoas e acessos', 'users'], 'Perfis e permissões': ['Pessoas e acessos', 'shield'], 'Departamentos': ['Organização do atendimento', 'building'], 'Pré-atendimento': ['Jornada do paciente', 'flow'], 'Motivos de encerramento': ['Jornada do paciente', 'list-checks'], 'Leads': ['Acompanhamento', 'funnel'], 'Relatórios': ['Gestão do atendimento', 'chart'], 'WhatsApp Business': ['Canais de atendimento', 'whatsapp'], 'Configurações': ['Preferências da central', 'sliders'], 'Auditoria': ['Histórico da central', 'timeline'] }[title];
+  const page = { 'Usuários e equipe': 'team', 'Perfis e permissões': 'roles', 'Departamentos': 'departments', 'Pré-atendimento': 'flow', 'Motivos de encerramento': 'categories', 'Leads': 'leads', 'Relatórios': 'reports', 'WhatsApp Business': 'whatsapp', 'Configurações': 'settings', 'Auditoria': 'audit' }[title];
   return `<header class="page-head admin-header">
+    <div class="section-heading">${renderSectionArt(page)}
     <div class="admin-header-copy">
-      ${context ? `<span class="admin-page-context">${icon(context[1], 15)}${context[0]}</span>` : ''}
       <h1>${esc(title)}</h1>
       <p class="page-description">${esc(description)}</p>
-    </div>
+    </div></div>
     ${actions ? `<div class="page-actions">${actions}</div>` : ''}
   </header>`;
 }
