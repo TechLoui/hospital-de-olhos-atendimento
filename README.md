@@ -2,6 +2,8 @@
 
 Painel para administração, supervisão e atendimento. A versão com servidor usa Firebase Authentication, Firestore e atualização em tempo real. A prévia estática usa dados fictícios no navegador.
 
+Assuntos, classificação com DeepSeek, revisão de leads, campanhas e requisitos de conexão oficial pelo WhatsApp Business estão descritos em [Automação e conexão do WhatsApp](docs/automation-setup.md).
+
 ## Teste local com Firebase
 
 Use Node.js 22 ou 24 e Java 21 para o emulador do Firestore. Instale as dependências e copie `.env.example` para `.env`. O exemplo aponta para os dois emuladores locais.

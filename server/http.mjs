@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { can, currentUser, getVisibleConversations, getVisibleLeads } from '../src/operations.js';
 import { HttpError, normalizeEmail, sessionMs } from './accounts.mjs';
+import { normalizeAutomation } from '../src/automation.js';
 
 const contentTypes = {
   '.html': 'text/html; charset=utf-8',
@@ -110,6 +111,7 @@ function userFacingState(state, whatsappConfigured) {
     flow: can(state, 'manageFlow') ? state.flow : { options: [] },
     settings: state.settings,
     whatsapp: { configured: whatsappConfigured, connected: Boolean(whatsappConfigured && state.whatsappLastInboundAt), mode: state.whatsappChannel?.mode ?? 'active' },
+    automation: can(state, 'manageSettings') ? normalizeAutomation(state.automation) : { topics: normalizeAutomation(state.automation).topics.filter(topic => actor.departmentIds.includes(topic.departmentId)), campaigns: [], settings: {} },
   };
 }
 
@@ -162,6 +164,16 @@ function integer(value) {
 function cleanAction(input) {
   const { type } = input;
   switch (type) {
+    case 'saveTopic':
+    case 'saveAutomationSettings':
+    case 'saveCampaign':
+      return { type, ...(type === 'saveTopic' ? { topic: input.topic } : type === 'saveCampaign' ? { campaign: input.campaign } : { settings: input.settings }) };
+    case 'classifyLead':
+      return { type, id: id(input.id) };
+    case 'reviewLeadClassification':
+      return { type, id: id(input.id), topicId: id(input.topicId) };
+    case 'saveLeadConsent':
+      return { type, id: id(input.id), allowed: boolean(input.allowed), source: string(input.source, 200, true) };
     case 'claim':
       return { type, id: id(input.id) };
     case 'reply':
@@ -246,7 +258,7 @@ function loginThrottle() {
   };
 }
 
-export function createHospitalServer({ store, accounts, webhook, appOrigin, staticDirectory, ready, wakeOutbox = () => {}, mediaClient }) {
+export function createHospitalServer({ store, accounts, webhook, appOrigin, staticDirectory, ready, wakeOutbox = () => {}, mediaClient, classifier, automationCapabilities = {}, metaConnection, campaigns }) {
   const origin = new URL(appOrigin);
   const secure = origin.protocol === 'https:';
   const cookieName = secure ? '__Host-ho_session' : 'ho_local_session';
@@ -270,7 +282,13 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
   }
 
   function project(state) {
-    return userFacingState(state, Boolean(webhook));
+    const result = userFacingState(state, Boolean(webhook));
+    const actor = currentUser(state);
+    if (!actor.mustChangePassword && actor.role === 'admin') {
+      result.automationCapabilities = { ...automationCapabilities, campaigns: campaigns?.publicConfig() ?? { configured: false, maxRecipients: 100, reason: 'Os envios ainda precisam ser habilitados após a conferência do canal.' } };
+      result.integrations = { meta: metaConnection?.publicConfig() ?? { configured: false, reason: 'A conexão pelo WhatsApp Business ainda precisa ser habilitada na Meta.' } };
+    }
+    return result;
   }
 
   function closeViewer(viewer) {
@@ -363,12 +381,15 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy', metaConnection?.publicConfig().configured
+      ? "default-src 'self'; script-src 'self' https://connect.facebook.net; style-src 'self' 'unsafe-inline'; connect-src 'self' https://www.facebook.com https://graph.facebook.com; img-src 'self' data: https://www.facebook.com; frame-src https://www.facebook.com https://web.facebook.com https://staticxx.facebook.com; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+      : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     if (secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     const url = new URL(req.url, origin);
     const { pathname } = url;
+    if (req.method === 'GET' && pathname === '/livez') return sendJson(res, 200, { status: 'alive' });
     if (req.method === 'GET' && pathname === '/healthz') {
-      if (ready && !await ready()) throw new HttpError(503, 'O banco precisa ser inicializado.');
+      if (ready && !await ready()) throw new HttpError(503, 'O banco está indisponível. O atendimento aguarda a recuperação da conexão.');
       return sendJson(res, 200, { status: 'ok' });
     }
     if (pathname === '/webhooks/whatsapp') {
@@ -418,6 +439,48 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
       return sendJson(res, 200, { state });
     }
     if (profile.mustChangePassword) throw new HttpError(403, 'Altere a senha inicial para acessar o painel.');
+    if (req.method === 'POST' && pathname === '/api/automation/test') {
+      if (profile.role !== 'admin') throw new HttpError(403, 'Somente a administração pode testar a classificação.');
+      throttle(`classification:${profile.id}`, 10);
+      const input = await jsonBody(req);
+      const text = string(input.text, 2000, true);
+      const current = await store.read(profile.id, { sessionId: profile.sessionId });
+      const automation = normalizeAutomation(current.automation);
+      const result = await classifier?.classify({ text, topics: automation.topics.filter(topic => topic.active && current.departments.some(department => department.active && department.id === topic.departmentId)), settings: { ...automation.settings, classificationEnabled: true } });
+      return sendJson(res, 200, { result: result ?? null });
+    }
+    if (req.method === 'POST' && pathname === '/api/automation/draft') {
+      if (profile.role !== 'admin') throw new HttpError(403, 'Somente a administração pode preparar mensagens.');
+      throttle(`draft:${profile.id}`, 6);
+      const input = await jsonBody(req);
+      const current = await store.read(profile.id, { sessionId: profile.sessionId });
+      const automation = normalizeAutomation(current.automation);
+      const draft = await classifier?.draftMessage({ topicId: id(input.topicId), purpose: string(input.purpose, 600, true), topics: automation.topics, settings: automation.settings });
+      if (!draft) throw new HttpError(409, 'A DeepSeek não está habilitada ou não retornou um rascunho válido. Confira a configuração e tente novamente.');
+      return sendJson(res, 200, { draft });
+    }
+    if (req.method === 'POST' && ['/api/campaigns/preview', '/api/campaigns/launch'].includes(pathname)) {
+      if (profile.role !== 'admin') throw new HttpError(403, 'Somente a administração pode revisar e iniciar campanhas.');
+      if (!campaigns) throw new HttpError(503, 'Os envios de campanhas ainda não estão configurados.');
+      throttle(`campaign:${profile.id}`, 6);
+      const input = await jsonBody(req, 16 * 1024);
+      const campaignId = id(input.campaignId);
+      if (pathname.endsWith('/preview')) return sendJson(res, 200, { preview: await campaigns.preview(profile, { campaignId }) });
+      const result = await campaigns.launch(profile, {
+        campaignId, nonce: string(input.nonce, 128, true), confirmName: string(input.confirmName, 100, true), confirmCount: integer(input.confirmCount),
+      });
+      wakeOutbox();
+      return sendJson(res, 200, { result });
+    }
+    if (req.method === 'POST' && pathname.startsWith('/api/integrations/meta/')) {
+      if (profile.role !== 'admin') throw new HttpError(403, 'Somente a administração pode conectar o canal.');
+      if (!metaConnection) throw new HttpError(503, 'Conexão com a Meta ainda não configurada.');
+      throttle(`meta-connect:${profile.id}`, 6);
+      const input = await jsonBody(req, 16 * 1024);
+      if (pathname.endsWith('/begin')) return sendJson(res, 200, await metaConnection.begin(profile));
+      if (pathname.endsWith('/complete')) return sendJson(res, 200, await metaConnection.complete(profile, input));
+      throw new HttpError(404, 'Etapa de conexão não encontrada.');
+    }
     const mediaRoute = /^\/api\/conversations\/([^/]+)\/messages\/([^/]+)\/media$/.exec(pathname);
     if (mediaRoute) {
       if (req.method !== 'GET') throw new HttpError(405, 'Método não permitido.');
@@ -498,7 +561,9 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
           state = await store.act(profile.id, { ...action, user }, { sessionId: profile.sessionId });
         }
       } else {
-        state = await store.act(profile.id, action, { sessionId: profile.sessionId });
+        state = action.type === 'classifyLead' && classifier
+          ? await store.classifyLead(profile.id, action.id, { classifier, sessionId: profile.sessionId })
+          : await store.act(profile.id, action, { sessionId: profile.sessionId });
       }
       if (action.type === 'reply') wakeOutbox();
       return sendJson(res, 200, { state: project(state) });
@@ -509,7 +574,7 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
   const server = createServer((req, res) => {
     dispatch(req, res).catch(error => {
       if (res.headersSent || res.destroyed) return res.destroy();
-      const status = error.status || (error instanceof URIError ? 400 : 500);
+      const status = error.status || (error.code === 8 || error.code === 'resource-exhausted' ? 503 : error instanceof URIError ? 400 : 500);
       if (status >= 500) console.error('Falha no atendimento HTTP', { status, code: error.code ?? error.name });
       sendJson(res, status, { error: status >= 500 ? 'Serviço indisponível no momento. Tente novamente.' : error.message });
     });

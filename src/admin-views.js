@@ -36,8 +36,10 @@ function modalButton(label, glyph, name, id = '', primary = false) {
 }
 
 function adminHeader(title, description, actions = '') {
+  const context = { 'Usuários e equipe': ['Pessoas e acessos', 'users'], 'Perfis e permissões': ['Pessoas e acessos', 'shield'], 'Departamentos': ['Organização do atendimento', 'building'], 'Pré-atendimento': ['Jornada do paciente', 'flow'], 'Motivos de encerramento': ['Jornada do paciente', 'list-checks'], 'Leads': ['Acompanhamento', 'funnel'], 'Relatórios': ['Gestão do atendimento', 'chart'], 'WhatsApp Business': ['Canais de atendimento', 'whatsapp'], 'Configurações': ['Preferências da central', 'sliders'], 'Auditoria': ['Histórico da central', 'timeline'] }[title];
   return `<header class="page-head admin-header">
     <div class="admin-header-copy">
+      ${context ? `<span class="admin-page-context">${icon(context[1], 15)}${context[0]}</span>` : ''}
       <h1>${esc(title)}</h1>
       <p class="page-description">${esc(description)}</p>
     </div>
@@ -95,7 +97,7 @@ function filterSearch(label, placeholder, value) {
 }
 
 function filterSelect(key, label, options, value) {
-  return `<label class="admin-filter-field"><span class="sr-only">${label}</span><select data-admin-filter="${key}">
+  return `<label class="admin-filter-field"><span class="admin-filter-label">${label}</span><select data-admin-filter="${key}">
     ${selectOptions(options, value ?? '')}</select></label>`;
 }
 
@@ -197,7 +199,8 @@ function team(state, { filters }) {
   const available = state.users.filter((user) => user.active && user.status === 'available').length;
   return adminHeader('Usuários e equipe', `${available} ${available === 1 ? 'pessoa disponível' : 'pessoas disponíveis'} agora`,
     `${modalButton('Novo usuário', 'plus', 'user', '', true)}
-      <button class="admin-text-action" type="button" data-page="roles">Perfis e permissões ${icon('arrow', 15)}</button>`) +
+      <button class="admin-text-action" type="button" data-page="roles">${icon('shield', 15)} Perfis e permissões</button>`) +
+    `<div class="admin-team-overview" aria-label="Resumo da equipe"><span><strong>${state.users.filter(user => user.active).length}</strong> com acesso ativo</span><span><strong>${state.users.filter(user => user.active && user.role === 'agent').length}</strong> atendentes</span><span><strong>${state.users.filter(user => user.active && user.role === 'supervisor').length}</strong> supervisores</span></div>` +
     `<section class="admin-register" aria-label="Usuários cadastrados">
       ${filterToolbar(controls, count)}${filterResults(count, contents)}
     </section>`;
@@ -339,9 +342,10 @@ function categories(state) {
 export function getAdminLeadResults(state, filters = {}) {
   return getVisibleLeads(state).filter((lead) => {
     const category = state.categories.find((item) => item.id === lead.categoryId)?.name;
+    const topic = state.automation?.topics?.find((item) => item.id === lead.topicId)?.name;
     return (!filters.status || lead.status === filters.status)
       && (!filters.department || lead.departmentId === filters.department)
-      && matchesSearch(filters.query, [lead.name, category, departmentName(state, lead.departmentId), lead.conversationId]);
+      && matchesSearch(filters.query, [lead.name, category, topic, departmentName(state, lead.departmentId), lead.conversationId]);
   });
 }
 
@@ -350,22 +354,25 @@ function leads(state, { filters }) {
   const filtered = getAdminLeadResults(state, filters);
   const rows = filtered.map((lead) => {
     const name = state.categories.find((category) => category.id === lead.categoryId)?.name ?? '—';
+    const topic = state.automation?.topics?.find((item) => item.id === lead.topicId);
+    const review = lead.classification?.status === 'pending_review';
     return [
       person(lead.name, name),
+      `<div class="admin-lead-topic"><strong>${esc(topic?.name || 'A classificar')}</strong><span>${review ? badge('Revisar assunto', 'amber') : topic ? badge('Classificado', 'blue') : '<small>Aguardando identificação</small>'}</span><button class="admin-text-action" type="button" data-action="review-lead" data-id="${esc(lead.id)}">${icon('tag', 14)} ${topic ? 'Revisar' : 'Classificar'}</button></div>`,
       esc(departmentName(state, lead.departmentId)),
       `<time datetime="${esc(lead.createdAt)}">${fmtDate(lead.createdAt)}</time>`,
       `<form class="admin-inline-form" data-form="lead">
         <input name="id" type="hidden" value="${esc(lead.id)}">
         <select name="status" aria-label="Novo status para ${esc(lead.name)}">${selectOptions(leadOptions, lead.status)}</select>
         <button type="submit" class="btn btn-secondary" aria-label="Salvar etapa de ${esc(lead.name)}">Salvar</button>
-      </form>`,
+      </form>${can(state, 'manageSettings') ? `<button class="admin-text-action admin-consent-action" type="button" data-action="modal" data-modal="lead-consent" data-id="${esc(lead.id)}">${icon(lead.marketingConsent === true && !lead.marketingOptOut ? 'check-circle' : 'shield', 14)} ${lead.marketingConsent === true && !lead.marketingOptOut ? 'Autorização registrada' : 'Registrar autorização'}</button>` : ''}`,
     ];
   });
   const count = resultCount(filtered.length, visible.length, 'lead', 'leads');
-  const controls = filterSearch('Buscar lead', 'Contato, motivo ou destino', filters.query)
+  const controls = filterSearch('Buscar lead', 'Contato, assunto ou destino', filters.query)
     + filterSelect('status', 'Etapa', [['', 'Todas as etapas'], ...leadOptions], filters.status)
     + filterDepartments(state, filters.department);
-  const contents = rows.length ? table(['Contato e motivo', 'Destino', 'Recebido em', 'Etapa'], rows)
+  const contents = rows.length ? table(['Contato e motivo', 'Assunto', 'Destino', 'Recebido em', 'Etapa'], rows)
     : visible.length ? filteredEmpty('leads', 'Nenhum lead encontrado')
       : emptyState('leads', 'Nenhum lead encaminhado', 'Os contatos aparecerão aqui quando um atendimento for encerrado com um motivo que gera lead.');
   const pending = visible.filter((lead) => lead.status === 'new').length;
@@ -426,26 +433,34 @@ function reports(state, { reportDays }) {
 }
 
 function whatsapp(state) {
-  const { configured, connected } = state.whatsapp ?? {};
-  const status = connected ? 'Recebimento validado' : configured ? 'Aguardando primeiro evento' : 'Aguardando configuração';
+  const { configured, connected, mode } = state.whatsapp ?? {};
+  const meta = state.integrations?.meta ?? {};
+  const ready = Boolean(meta.configured && meta.appId && meta.configId);
+  const observe = mode === 'observe';
+  const status = observe && configured ? 'Recebendo em observação' : connected ? 'Recebimento validado' : configured ? 'Aguardando primeiro evento' : 'Conexão pendente';
+  const connectionReason = meta.reason || 'O cadastro oficial da Meta precisa ser configurado para abrir a conexão do WhatsApp Business.';
+  const connectButton = `<button class="btn btn-primary" type="button" data-action="meta-connect"${ready ? '' : ' disabled aria-disabled="true"'}>${icon('whatsapp', 17)} Conectar WhatsApp Business</button>`;
   return adminHeader('WhatsApp Business', 'Canal oficial de atendimento do hospital',
-    modalButton('Opções de conexão', 'link', 'whatsapp-setup', '', true)) +
+    modalButton('Como conectar', 'link', 'whatsapp-setup')) +
+    `<section class="admin-whatsapp-connect"><div class="admin-whatsapp-identity"><span>${icon('whatsapp', 29)}</span><div><h2>Um número para toda a equipe</h2><p>Conecte o WhatsApp Business pelo cadastro oficial da Meta e direcione as conversas para cada departamento.</p></div></div><div class="admin-whatsapp-connect-action">${connectButton}<p>${ready ? 'A Meta abre a confirmação de titularidade. Siga o QR code ou código apresentado no fluxo.' : esc(connectionReason)}</p></div></section>` +
     `<div class="admin-settings">
       ${panel('Canal principal', 'WhatsApp Business Platform · Meta', `<div class="admin-form">
         <div class="admin-connection"><span class="admin-connection-symbol">${icon('whatsapp', 24)}</span>
           <div><h3>WhatsApp do hospital</h3><p>${status}</p></div>
-          ${badge(connected ? 'Ativo' : 'Pendente', connected ? 'green' : 'amber')}
+          ${badge(observe && configured ? 'Envios pausados' : connected ? 'Recebendo' : 'Pendente', observe ? 'amber' : connected ? 'green' : 'gray')}
         </div>
         <dl class="admin-info-list">
           <div><dt>Conta WhatsApp Business</dt><dd>${configured ? 'Configurada' : 'Aguardando configuração'}</dd></div>
-          <div><dt>Número de atendimento</dt><dd>${configured ? 'Definido no servidor' : 'Aguardando cadastro'}</dd></div>
+          <div><dt>Número de atendimento</dt><dd>${esc(meta.displayPhoneNumber || (configured ? 'Número configurado no servidor' : 'Aguardando cadastro'))}</dd></div>
           <div><dt>Eventos de mensagens</dt><dd>${status}</dd></div>
+          <div><dt>Envio de respostas</dt><dd>${observe ? 'Bloqueado durante a preparação' : configured ? 'Conforme a disponibilidade do canal' : 'Aguardando conexão'}</dd></div>
+          <div><dt>Aplicativo no celular</dt><dd>${meta.numberOnBusinessApp === true ? 'Coexistência confirmada' : meta.numberOnBusinessApp === false ? 'Coexistência não confirmada' : 'A confirmar na Meta'}</dd></div>
         </dl>
       </div>`)}
-      ${guide('Antes de conectar', 'phone-check', [
-        ['Separe o número oficial', 'Use o número que receberá os contatos de todos os departamentos.'],
-        ['Autorize o canal na Meta', 'Entre com a conta empresarial e siga o fluxo oficial de cadastro.'],
-        ['Valide com uma mensagem de teste', 'Confirme o recebimento e o encaminhamento antes de abrir o atendimento.'],
+      ${guide('A conexão em três momentos', 'phone-check', [
+        ['Confirme o WhatsApp Business', 'Tenha acesso à conta empresarial e ao aparelho responsável pelo número.'],
+        ['Conclua o cadastro na Meta', 'O método de confirmação e a coexistência são apresentados pela Meta conforme a situação do número.'],
+        ['Confira o atendimento completo', 'Antes de liberar a equipe, valide entrada, encaminhamento, resposta e encerramento com um contato autorizado.'],
       ])}
     </div>`;
 }
@@ -608,16 +623,19 @@ function flowPreview(state) {
   </div>`);
 }
 
-function whatsappSetup() {
+function whatsappSetup(state) {
+  const meta = state.integrations?.meta ?? {};
+  const ready = Boolean(meta.configured && meta.appId && meta.configId);
   return modal('Conectar o WhatsApp Business', 'Use o cadastro oficial da Meta para configurar o número do hospital.', `<div class="dialog-body admin-form">
     <ol class="admin-steps">
       <li><strong>Selecione a empresa e o número.</strong><span>Um número de atendimento recebe as conversas para toda a equipe.</span></li>
       <li><strong>Confirme a titularidade.</strong><span>O QR code pode aparecer na coexistência elegível com o aplicativo WhatsApp Business. Siga o método apresentado pela Meta.</span></li>
-      <li><strong>Ative a integração.</strong><span>A conexão será concluída quando o servidor estiver configurado para enviar e receber eventos da Meta.</span></li>
+      <li><strong>Confira a conexão.</strong><span>Valide o recebimento e a resposta com um contato autorizado. O canal em observação recebe mensagens com os envios pausados.</span></li>
     </ol>
+    ${!ready ? `<p class="admin-connection-pending">${icon('info', 17)}<span>${esc(meta.reason || 'A abertura do cadastro oficial da Meta está pendente de configuração no servidor.')}</span></p>` : ''}
     <div class="dialog-foot admin-form-footer">
       <button type="button" class="btn btn-secondary" data-action="close-modal">Fechar</button>
-      <a class="btn btn-primary" href="https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users/" target="_blank" rel="noopener noreferrer">Documentação da Meta ${icon('external-link', 16)}</a>
+      <button class="btn btn-primary" type="button" data-action="meta-connect"${ready ? '' : ' disabled aria-disabled="true"'}>${icon('whatsapp', 17)} Conectar WhatsApp Business</button>
     </div>
   </div>`);
 }

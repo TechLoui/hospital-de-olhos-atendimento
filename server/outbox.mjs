@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { WhatsAppSendError } from './whatsapp.mjs';
+import { campaignLeadFingerprint } from './campaigns.mjs';
 
 const deliveryRank = {
   sent: 1, failed: 2, delivered: 3, read: 4, played: 5, deleted: 6,
@@ -25,6 +26,8 @@ export function createOutbox(db, client, {
   maxAttempts = 4,
   now = Date.now,
   onError = () => console.error('Falha ao processar a fila de envio do WhatsApp.'),
+  campaignsEnabled = false,
+  campaignRoutingConfirmed = false,
 } = {}) {
   const meta = db.doc('hospitalOperations/main');
   const jobs = meta.collection('whatsappOutbox');
@@ -39,6 +42,22 @@ export function createOutbox(db, client, {
   function writeDelivery(tx, ref, previous, next, metadata) {
     tx.set(ref, next);
     const revision = metadata?.revision;
+    if (previous.campaignId && Number.isSafeInteger(revision)) {
+      const automation = structuredClone(metadata.automation ?? {});
+      const campaign = automation.campaigns?.find(item => item.id === previous.campaignId);
+      if (campaign?.stats) {
+        const bucket = item => item.deliveryStatus === 'read' ? 'read'
+          : ['delivered', 'played'].includes(item.deliveryStatus) ? 'delivered' : item.status;
+        const before = bucket(previous); const after = bucket(next);
+        if (before !== after) {
+          campaign.stats[before] = Math.max(0, (campaign.stats[before] ?? 0) - 1);
+          campaign.stats[after] = (campaign.stats[after] ?? 0) + 1;
+        }
+        if (!(campaign.stats.pending > 0) && !(campaign.stats.sending > 0)) campaign.status = 'completed';
+        tx.update(meta, { automation, revision: revision + 1 });
+      } else tx.update(meta, { revision: revision + 1 });
+      return;
+    }
     if (previous.conversationId && Number.isSafeInteger(revision) &&
         (previous.deliveryStatus ?? previous.status) !== (next.deliveryStatus ?? next.status)) {
       tx.update(meta, { revision: revision + 1 });
@@ -81,6 +100,33 @@ export function createOutbox(db, client, {
           ? (await tx.get(owners.doc(createHash('sha256').update(recipient).digest('hex')))).data() : null;
         if (owner?.owned === false) blocked = { status: 'owner_blocked', reason: 'not_thread_owner', code: 131070 };
       }
+      if (!blocked && job.kind === 'template') {
+        const campaign = metadata.automation?.campaigns?.find(item => item.id === job.campaignId);
+        if (!campaignsEnabled || !campaignRoutingConfirmed || !['queued', 'completed'].includes(campaign?.status)
+          || !campaign.topicIds?.includes(job.topicId) || !campaign.departmentIds?.includes(job.departmentId)
+          || campaign.templateName !== job.template?.name || campaign.language !== job.template?.language) {
+          blocked = { status: 'cancelled', reason: 'campaign_unavailable' };
+        } else {
+          const topic = metadata.automation?.topics?.find(item => item.id === job.topicId && item.active);
+          const department = typeof job.departmentId === 'string' && documentId.test(job.departmentId)
+            ? (await tx.get(meta.collection('departments').doc(job.departmentId))).data() : null;
+          const lead = typeof job.leadId === 'string' && documentId.test(job.leadId)
+            ? (await tx.get(meta.collection('leads').doc(job.leadId))).data() : null;
+          if (!topic || topic.departmentId !== job.departmentId || !department?.active) {
+            blocked = { status: 'cancelled', reason: 'campaign_routing_changed' };
+          } else if (!lead || lead.marketingConsent !== true || lead.marketingOptOut === true) {
+            blocked = { status: 'consent_blocked', reason: 'consent_revoked' };
+          } else {
+            const conversation = typeof lead.conversationId === 'string' && documentId.test(lead.conversationId)
+              ? (await tx.get(meta.collection('conversations').doc(lead.conversationId))).data() : null;
+            const phone = String(conversation?.recipient || conversation?.phone || lead.phone || '').replace(/\D/g, '');
+            if (lead.classification?.status !== 'classified' || lead.status === 'lost'
+              || campaignLeadFingerprint({ ...lead, id: job.leadId }) !== job.leadFingerprint || phone !== job.phone) {
+              blocked = { status: 'cancelled', reason: 'recipient_changed' };
+            }
+          }
+        }
+      }
       if (blocked) {
         const next = removeLease(job);
         delete next.nextAttemptAt;
@@ -97,7 +143,8 @@ export function createOutbox(db, client, {
       next.leaseToken = randomUUID();
       next.leaseUntil = iso(Date.parse(date) + leaseMs);
       next.updatedAt = date;
-      tx.set(ref, next);
+      if (job.campaignId) writeDelivery(tx, ref, job, next, metadata);
+      else tx.set(ref, next);
       return next;
     });
   }
@@ -139,6 +186,8 @@ export function createOutbox(db, client, {
         result = await client.sendMenu(job.to, { body: job.body, options: job.options }, options);
       } else if (job.kind === 'text') {
         result = await client.sendText(job.to, job.body, options);
+      } else if (job.kind === 'template') {
+        result = await client.sendTemplate(job.to, job.template, options);
       } else {
         throw new TypeError('Tipo de envio inválido.');
       }

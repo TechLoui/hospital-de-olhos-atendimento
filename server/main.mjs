@@ -4,6 +4,9 @@ import { createHospitalServer } from './http.mjs';
 import { createStore } from './store.mjs';
 import { createOutbox } from './outbox.mjs';
 import { createWhatsAppClient, parseWebhook, verifyChallenge, verifySignature } from './whatsapp.mjs';
+import { createClassifier, getAutomationCapabilities } from './automation.mjs';
+import { createMetaConnection } from './meta-connection.mjs';
+import { createCampaigns } from './campaigns.mjs';
 
 export function createWebhook(store, outbox, config) {
   const { verifyToken, appSecret, wabaId, phoneNumberId } = config;
@@ -97,37 +100,72 @@ export function start(env = process.env) {
   const whatsapp = readWhatsAppConfig(env);
   const channelMode = readChannelMode(env);
   const { auth, db } = connectFirebase(env);
-  const store = createStore(db);
+  const classifier = createClassifier({ env });
+  const metaConnection = createMetaConnection({ env, db });
+  const campaigns = createCampaigns({ env, db, getAccessToken: () => env.META_EMBEDDED_SIGNUP_ENABLED === 'true' ? metaConnection.getAccessToken() : env.META_ACCESS_TOKEN });
+  const store = createStore(db, { classifier });
   const accounts = createAccounts(auth, store, env);
-  const mediaClient = whatsapp ? createWhatsAppClient(whatsapp) : undefined;
-  const outbox = whatsapp ? createOutbox(db, mediaClient) : null;
+  const mediaClient = whatsapp ? createWhatsAppClient({ ...whatsapp, ...(env.META_EMBEDDED_SIGNUP_ENABLED === 'true' && { accessTokenProvider: () => metaConnection.getAccessToken() }) }) : undefined;
+  const outbox = whatsapp ? createOutbox(db, mediaClient, {
+    campaignsEnabled: env.WHATSAPP_CAMPAIGNS_ENABLED === 'true',
+    campaignRoutingConfirmed: env.META_CAMPAIGNS_ROUTING_CONFIRMED === 'true',
+  }) : null;
   const webhook = whatsapp ? createWebhook(store, outbox, whatsapp) : undefined;
+  let initialized = false;
+  let healthCache;
+  let healthPromise;
+  async function ready() {
+    if (!initialized) return false;
+    if (healthCache?.until > Date.now()) return healthCache.ok;
+    if (healthPromise) return healthPromise;
+    healthPromise = db.doc('hospitalOperations/main').get().then(snapshot => {
+      healthCache = { until: Date.now() + 15_000, ok: snapshot.exists };
+      return snapshot.exists;
+    }).catch(() => {
+      healthCache = { until: Date.now() + 30_000, ok: false };
+      return false;
+    }).finally(() => { healthPromise = undefined; });
+    return healthPromise;
+  }
   const server = createHospitalServer({
     store,
     accounts,
     webhook,
     appOrigin,
     staticDirectory: fileURLToPath(new URL('../dist/', import.meta.url)),
-    ready: async () => (await db.doc('hospitalOperations/main').get()).exists,
+    ready,
     wakeOutbox: () => outbox?.wake(),
     mediaClient,
+    classifier,
+    automationCapabilities: getAutomationCapabilities(env),
+    metaConnection,
+    campaigns,
   });
   const host = local && !env.RAILWAY_ENVIRONMENT ? '127.0.0.1' : '0.0.0.0';
   let stopping = false;
-  void store.configureChannelMode(channelMode).then(() => {
-    if (stopping) return;
-    server.listen(port, host, () => {
-      console.log(`Central de atendimento em ${appOrigin}`);
+  let initializationTimer;
+  let retryMs = 30_000;
+  async function initializeChannel() {
+    try {
+      await store.configureChannelMode(channelMode);
+      if (stopping) return;
+      initialized = true;
       if (channelMode === 'active') outbox?.start();
-    });
-  }).catch(error => {
-    console.error('Falha ao configurar o canal do WhatsApp.', error.code ?? error.name);
-    server.stopStreams();
-    process.exitCode = 1;
-    void db.terminate();
+    } catch (error) {
+      if (stopping) return;
+      console.error('O banco está indisponível. O canal aguarda recuperação.', error.code ?? error.name);
+      initializationTimer = setTimeout(initializeChannel, retryMs);
+      initializationTimer.unref();
+      retryMs = Math.min(retryMs * 2, 300_000);
+    }
+  }
+  server.listen(port, host, () => {
+    console.log(`Central de atendimento em ${appOrigin}`);
+    void initializeChannel();
   });
   const stop = () => {
     stopping = true;
+    clearTimeout(initializationTimer);
     outbox?.stop();
     server.stopStreams();
     server.close();

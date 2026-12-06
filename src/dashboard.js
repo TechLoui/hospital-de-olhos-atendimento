@@ -1,4 +1,4 @@
-import { can, getMetrics, getVisibleConversations } from './operations.js';
+import { can, currentUser, getMetrics, getVisibleConversations } from './operations.js';
 import { esc, fmtDate, fmtTime, icon } from './ui.js';
 
 const number = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
@@ -163,12 +163,13 @@ export function renderDashboard(state, days = 7) {
   const simulation = state.mode !== 'production' && can(state, 'simulate');
   return `<div class="dashboard lente-dashboard">
     <header class="page-head dashboard-head">
-      <div><h1>Visão geral</h1><time datetime="${today}">${headingDate.format(now)}</time></div>
+      <div><p class="dashboard-hello">${esc(currentUser(state)?.name?.split(' ')[0] ?? 'Olá')}, acompanhe sua central</p><h1>Visão geral</h1><time datetime="${today}">${headingDate.format(now)}</time></div>
       <div class="page-actions">
         ${simulation ? `<button type="button" class="btn btn-secondary" data-action="modal" data-modal="simulate">${icon('plus', 15)} Simular atendimento</button>` : ''}
         <button type="button" class="btn btn-primary" data-page="inbox">${icon('inbox', 16)} Abrir caixa de entrada</button>
       </div>
     </header>
+    ${can(state, 'manageSettings') ? `<nav class="dashboard-quicklinks" aria-label="Acessos rápidos"><button type="button" data-page="team">${icon('users', 15)} Gerenciar equipe</button><button type="button" data-page="flow">${icon('flow', 15)} Ajustar pré-atendimento</button><button type="button" data-page="automation">${icon('sparkles', 15)} Assuntos e automação</button></nav>` : ''}
     ${renderShift(metrics, conversations, now)}
     <div class="dashboard-workload">${renderLedger(metrics, period)}${renderQueues(metrics.departments)}</div>
     ${renderRecent(state, conversations, today)}

@@ -5,6 +5,9 @@ import { getAdminLeadResults, renderAdmin, renderAdminModal } from './admin-view
 import { renderDashboard } from './dashboard.js';
 import { discoverProduction, productionClient, watchProductionState } from './production-client.js';
 import { renderAccountProfile, renderLogin, renderPasswordDialog, renderPasswordGate, renderPasswordReset, renderStartup } from './login.js';
+import { applyAutomationAction, classifyText, normalizeAutomation } from './automation.js';
+import { renderAutomation, renderAutomationModal } from './automation-views.js';
+import { prepareMetaBusiness } from './meta-connect.js';
 
 const root = document.querySelector('#app');
 const modal = document.querySelector('#modal');
@@ -20,6 +23,7 @@ let sessionEpoch = 0;
 let pendingMutations = 0;
 let signingOut = false;
 let changingPassword = false;
+let preparedMetaConnection;
 const isProduction = () => runtime === 'production';
 const themeKey = 'ho-atendimento-theme';
 const systemTheme = matchMedia('(prefers-color-scheme: dark)');
@@ -111,11 +115,13 @@ const filtersFor = (page) => adminFilters.get(page) ?? {};
 function clearAdminSession() {
   adminFilters.clear();
   leadDrafts.clear();
+  preparedMetaConnection = undefined;
+  delete view.campaignPreview;
 }
 const groups = [
   ['Atendimento', [['dashboard','Visão geral','dashboard'],['inbox','Caixa de entrada','inbox-tray'],['leads','Leads','funnel','viewLeads'],['reports','Relatórios','pie-chart','viewReports']]],
   ['Administração', [['team','Equipe e usuários','users','manageUsers'],['roles','Perfis e permissões','shield','manageUsers'],['departments','Departamentos','building','manageDepartments'],['flow','Pré-atendimento','flow','manageFlow'],['categories','Motivos de encerramento','list-checks','manageCategories']]],
-  ['Configurações', [['whatsapp','WhatsApp','whatsapp','manageSettings'],['settings','Preferências','sliders','manageSettings'],['audit','Auditoria','timeline','viewAudit']]]
+  ['Configurações', [['automation','Automação e IA','sparkles','manageSettings'],['whatsapp','WhatsApp Business','whatsapp','manageSettings'],['settings','Preferências','sliders','manageSettings'],['audit','Auditoria','timeline','viewAudit']]]
 ];
 const roleText = {admin:'Administração',supervisor:'Supervisão',agent:'Atendimento'};
 const presenceText = {available:'Disponível',away:'Em pausa',offline:'Offline'};
@@ -228,6 +234,7 @@ function setConnection(value) {
 }
 
 function renderAdminPage() {
+  if (view.page === 'automation') return renderAutomation({ state, view });
   return renderAdmin(view.page, state, { reportDays: view.reportDays, filters: filtersFor(view.page) });
 }
 
@@ -348,6 +355,8 @@ function render(preserveSearch = false) {
   restoreLeadDrafts(root);
   restoreAdminFilterFocus(filterFocus);
   syncAdminFilterReset();
+  const metaButton = root.querySelector('[data-action="meta-connect"]');
+  if (metaButton && Date.parse(preparedMetaConnection?.expiresAt) > Date.now()) metaButton.textContent = 'Continuar na Meta';
   for (const form of root.querySelectorAll('form:has([data-step])')) showWizardStep(form, 0);
   applyTheme();
   revealContent();
@@ -596,7 +605,8 @@ function saveDemoState() {
 
 async function update(action) {
   if (isProduction()) return syncProduction(() => productionClient.applyAction(action));
-  state = applyAction(state, action);
+  state = ['saveTopic', 'saveAutomationSettings', 'classifyLead', 'saveCampaign', 'reviewLeadClassification', 'saveLeadConsent'].includes(action.type)
+    ? applyAutomationAction(state, action) : applyAction(state, action);
   if (action.type === 'switchUser') {
     profileId = state.currentUserId;
     try { sessionStorage.setItem(sessionKey, profileId); } catch {}
@@ -742,7 +752,7 @@ function openModal(name,id) {
   }
   else if (isProduction() && name === 'password-change') html = renderPasswordDialog();
   else if (name === 'notifications') html = renderNotifications();
-  else html = renderOperationModal(name,state,id) || renderAdminModal(name,state,id);
+  else html = renderOperationModal(name,state,id) || renderAdminModal(name,state,id) || renderAutomationModal({ name, id, state, view });
   if (!html) return;
   modal.innerHTML = html;
   modal.dataset.view = name;
@@ -906,6 +916,48 @@ document.addEventListener('click', async e => {
         }
         break;
       case 'export-leads': exportLeads(); break;
+      case 'classify-lead':
+        target.disabled = true;
+        try { await update({ type: 'classifyLead', id }); render(); notify('Assunto atualizado. Confira a classificação do lead.'); }
+        finally { target.disabled = false; }
+        break;
+      case 'review-lead': openModal('lead-classification', id); break;
+      case 'preview-campaign': {
+        if (!isProduction()) throw new Error('A conferência do modelo e dos envios fica disponível no servidor publicado.');
+        if (!can(state, 'manageSettings')) return;
+        target.disabled = true;
+        try {
+          const { preview } = await productionClient.previewCampaign(id);
+          if (epoch !== sessionEpoch) return;
+          view.campaignPreview = preview;
+          openModal('campaign-launch', id);
+        } finally { target.disabled = false; }
+        break;
+      }
+      case 'meta-connect': {
+        if (!isProduction()) throw new Error('A conexão oficial fica disponível no servidor publicado.');
+        if (!can(state, 'manageSettings')) return;
+        target.disabled = true;
+        try {
+          if (!preparedMetaConnection || !(Date.parse(preparedMetaConnection.expiresAt) > Date.now())) {
+            preparedMetaConnection = await prepareMetaBusiness({
+              config: state.integrations?.meta,
+              begin: () => productionClient.beginMetaConnection(),
+              complete: value => productionClient.completeMetaConnection(value),
+              onProgress: message => notify(message),
+            });
+            target.textContent = 'Continuar na Meta';
+            return;
+          }
+          const prepared = preparedMetaConnection;
+          preparedMetaConnection = undefined;
+          const completed = prepared.launch();
+          await completed;
+          const { state: next } = await productionClient.getState();
+          if (epoch === sessionEpoch) { acceptProductionState(next); render(); notify('Conexão conferida. O canal permanece em observação até a ativação.'); }
+        } finally { target.disabled = false; }
+        break;
+      }
       case 'reset-admin-filters': resetAdminFilters(); break;
       case 'mark-notifications-read':
         target.disabled = true;
@@ -954,7 +1006,7 @@ root.addEventListener('change', e => {
 });
 function markFormEdited(target) {
   const form = target.form;
-  if (['flow', 'settings'].includes(form?.dataset.form)) form.dataset.edited = '';
+  if (['flow', 'settings', 'saveAutomationSettings', 'testClassification', 'draftMessage'].includes(form?.dataset.form)) form.dataset.edited = '';
   if (form?.dataset.form !== 'lead' || target.name !== 'status') return;
   const id = form.elements.id.value;
   if (state.leads.find(lead => lead.id === id)?.status === target.value) {
@@ -1024,7 +1076,43 @@ document.addEventListener('submit', async e => {
     category: async () => { await update({type:'saveCategory',category:{...v,active:v.active === 'true'}}); return 'Motivo salvo.'; },
     flow: async () => { const ids=fd.getAll('optionId'), departments=fd.getAll('optionDepartmentId'); await update({type:'saveFlow',flow:{welcome:v.welcome,afterHours:v.afterHours,fallbackDepartmentId:v.fallbackDepartmentId,options:fd.getAll('optionLabel').map((label,i) => ({id:ids[i],label,departmentId:departments[i]}))}}); return 'Fluxo de pré-atendimento salvo.'; },
     settings: async () => { await update({type:'saveSettings',settings:{...v,capacity:Number(v.capacity),slaMinutes:Number(v.slaMinutes)}}); return 'Preferências salvas.'; },
-    lead: async () => { await update({type:'updateLead',id,status:v.status}); return 'Lead atualizado.'; }
+    lead: async () => { await update({type:'updateLead',id,status:v.status}); return 'Lead atualizado.'; },
+    reviewLeadClassification: async () => { await update({ type: 'reviewLeadClassification', id, topicId: v.topicId }); return 'Classificação confirmada.'; },
+    saveLeadConsent: async () => { await update({ type: 'saveLeadConsent', id, allowed: v.allowed === 'true', source: v.source }); return 'Preferência de contato registrada.'; },
+    draftMessage: async () => {
+      if (!isProduction()) throw new Error('A geração pela DeepSeek fica disponível com a configuração privada no servidor.');
+      const { draft } = await productionClient.draftMessage({ topicId: v.topicId, purpose: v.purpose });
+      const output = form.querySelector('[data-message-draft]');
+      if (output) { output.hidden = false; output.textContent = draft.text; }
+      else notify(draft.text);
+    },
+    saveTopic: async () => {
+      await update({ type: 'saveTopic', topic: { id: id || undefined, name: v.name, description: v.description ?? '', keywords: (v.keywords ?? '').split(/[,;\n]/).map(x => x.trim()).filter(Boolean), departmentId: v.departmentId, active: v.active !== 'false' } });
+      return 'Assunto salvo. As próximas classificações usam esta configuração.';
+    },
+    saveAutomationSettings: async () => {
+      await update({ type: 'saveAutomationSettings', settings: { classificationEnabled: v.classificationEnabled === 'true' || v.classificationEnabled === 'on', provider: v.provider, requireReview: v.requireReview !== 'false', externalAiEnabled: v.externalAiEnabled === 'true' || v.externalAiEnabled === 'on' } });
+      return 'Configurações de automação salvas.';
+    },
+    saveCampaign: async () => {
+      await update({ type: 'saveCampaign', campaign: { id: id || undefined, name: v.name, topicIds: fd.getAll('topicIds'), departmentIds: fd.getAll('departmentIds'), templateName: v.templateName ?? '', language: v.language || 'pt_BR', notes: v.notes ?? '', status: v.status || 'draft' } });
+      return 'Campanha salva para revisão. Nenhuma mensagem foi enviada.';
+    },
+    launchCampaign: async () => {
+      if (!isProduction()) throw new Error('Os envios exigem o servidor e a conexão oficial configurados.');
+      const { result } = await productionClient.launchCampaign({ campaignId: v.campaignId, nonce: v.nonce, confirmName: v.confirmName, confirmCount: Number(v.confirmCount) });
+      const { state: next } = await productionClient.getState();
+      if (epoch === sessionEpoch) { acceptProductionState(next); delete view.campaignPreview; }
+      return `${result.count} envio${result.count === 1 ? '' : 's'} reservado${result.count === 1 ? '' : 's'}. Acompanhe os resultados na campanha.`;
+    },
+    testClassification: async () => {
+      const result = isProduction() ? (await productionClient.testClassification(v.text)).result : classifyText(v.text, normalizeAutomation(state.automation).topics);
+      const topic = normalizeAutomation(state.automation).topics.find(t => t.id === result?.topicId);
+      const output = form.querySelector('[data-classification-result]');
+      const message = topic ? `Assunto: ${topic.name}. ${result.source === 'deepseek' ? 'Classificado pela DeepSeek.' : 'Correspondência por palavras-chave.'}` : 'Sem correspondência segura. Encaminhar para revisão da equipe.';
+      if (output) { output.hidden = false; output.textContent = message; }
+      else notify(message);
+    },
   };
   try {
     if (kind === 'profile-photo') {
@@ -1035,6 +1123,7 @@ document.addEventListener('submit', async e => {
     if (!actions[kind]) return;
     const message = await actions[kind]();
     if (epoch !== sessionEpoch) return;
+    if (['testClassification', 'draftMessage'].includes(kind)) { delete form.dataset.edited; return; }
     if (kind === 'lead' && leadDrafts.get(id) === v.status) leadDrafts.delete(id);
     if (openBefore && modal.contains(form)) modal.close();
     if (switchProfile) {

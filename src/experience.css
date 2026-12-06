@@ -1,0 +1,135 @@
+:root {
+  --bg: #f3f6f8;
+  --ink: #193448;
+  --muted: #5b6d7a;
+  --surface: #fff;
+  --surface-soft: #f8fafb;
+  --surface-hover: #edf3f6;
+  --surface-selected: #eaf2f7;
+  --border: #dce5eb;
+  --primary: #285b79;
+  --primary-hover: #1d4862;
+  --radius: 14px;
+  --shadow: 0 3px 18px #14354e06;
+}
+html { font-size: 16px; scroll-padding-top: 88px; }
+html[data-theme="dark"] {
+  --bg: #111d25;
+  --surface: #192a35;
+  --surface-soft: #15242e;
+  --surface-hover: #243a48;
+  --surface-selected: #294252;
+  --border: #304653;
+  --ink: #eaf1f5;
+  --muted: #b3c4cf;
+  --primary: #3b7294;
+  --primary-hover: #477fa2;
+}
+body { font-size: 1rem; line-height: 1.5; }
+.lente-shell { grid-template-columns: 248px minmax(0, 1fr); }
+.lente-shell .sidebar { background: linear-gradient(165deg, #1c3b50, #183246 75%); border-right: 0; }
+.lente-shell .brand { margin: 0 20px; padding: 21px 0; min-height: 92px; }
+.lente-shell .brand-icon { width: 44px; height: 44px; border-radius: 12px; }
+.lente-shell .brand strong { font-size: 15px; font-weight: 650; letter-spacing: -.025em; }
+.lente-shell .brand small { font-size: 12px; letter-spacing: .04em; color: #c7d7df; }
+.lente-shell .side-nav { padding: 22px 14px 12px; }
+.lente-shell .nav-group > p { font-size: 12px; font-weight: 500; letter-spacing: .025em; color: #a2bac8; margin: 0 13px 8px; }
+.lente-shell .nav-group + .nav-group { margin-top: 25px; }
+.lente-shell .nav-item { min-height: 43px; padding: 10px 13px; font-size: 14px; gap: 12px; border-radius: 9px; color: #cfdee7; }
+.lente-shell .nav-item.is-active { background: #ffffff16; box-shadow: inset 3px 0 #bfd1dc; color: #fff; }
+.lente-shell .nav-item:hover { background: #ffffff0e; }
+.lente-shell .nav-item > svg { width: 19px; height: 19px; color: #a9c2d3; }
+.lente-shell .nav-item > small { border-radius: 6px; font-size: 12px; background: #456a80; }
+.lente-shell .sidebar-foot { padding: 14px; border-top: 1px solid #ffffff13; }
+.lente-shell .channel-card { border-radius: 10px; padding: 12px 10px; background: #ffffff08; }
+.lente-shell .channel-card strong, .lente-shell .side-profile strong { font-size: 13px; }
+.lente-shell .channel-card small, .lente-shell .side-profile small { font-size: 12px; }
+.lente-shell .topbar { min-height: 76px; height: auto; padding: 17px 36px; background: var(--surface); gap: 18px; }
+.lente-shell .breadcrumb { font-size: 14px; gap: 10px; }
+.lente-shell .top-actions { gap: 16px; }
+.lente-shell .icon-button { width: 38px; height: 38px; border-radius: 10px; }
+.lente-shell .live-pill { font-size: 12px; background: transparent; border: 0; padding: 4px; }
+.lente-shell .main-content { max-width: 1660px; padding: 32px 36px 25px; margin-inline: auto; }
+.lente-shell .page-head { margin-bottom: 25px; gap: 18px; }
+.lente-shell .page-head h1 { font-size: clamp(1.75rem, 2.4vw, 2.25rem); font-weight: 650; letter-spacing: -.045em; line-height: 1.2; }
+.lente-shell .page-description { font-size: 15px; line-height: 1.6; max-width: 68ch; }
+.lente-shell .btn { min-height: 41px; border-radius: 9px; padding: 10px 15px; font-size: 14px; font-weight: 600; gap: 8px; }
+.lente-shell .btn-primary { background: var(--primary); box-shadow: 0 2px 4px #1d4d6920; border-color: transparent; }
+.lente-shell .btn-primary:hover { background: var(--primary-hover); }
+.lente-shell input, .lente-shell select, .lente-shell textarea { font-size: 14px; border-radius: 8px; }
+.lente-shell .field > span, .lente-shell label > span:not(.sr-only) { font-size: 14px; }
+.lente-shell .panel, .lente-shell .dashboard-section, .lente-shell .shift-brief { border-radius: 13px; box-shadow: var(--shadow); }
+.lente-shell .panel-head h2, .lente-shell .dashboard-section-head h2 { font-size: 16px; font-weight: 650; letter-spacing: -.015em; }
+.lente-shell .data-table { font-size: 14px; }
+.lente-shell .data-table th { font-size: 12px; font-weight: 600; line-height: 1.5; }
+.lente-shell .data-table td { padding-top: 15px; padding-bottom: 15px; }
+.lente-shell .data-table td strong { font-weight: 600; }
+.lente-shell .workspace-footer { padding: 10px 36px 22px; font-size: 12px; border-top: 0; color: var(--muted); }
+.lente-shell .workspace-footer span { font-size: 12px; }
+.lente-shell .dashboard-link { font-size: 14px; font-weight: 600; }
+.lente-shell .dashboard-link > svg { display: none; }
+.lente-shell .dashboard-head time { font-size: 14px; margin-top: 9px; }
+.lente-shell .shift-brief { padding: 20px 24px; margin-bottom: 22px; border-left: 3px solid #9baebc; }
+.lente-shell .shift-title h2 { font-size: 14px; }
+.lente-shell .shift-counts dt { font-size: 13px; }
+.lente-shell .shift-counts dd { font-size: 25px; letter-spacing: -.035em; }
+.lente-shell .dashboard-workload { gap: 22px; margin-bottom: 22px; }
+.lente-shell .dashboard-ledger { border-radius: 13px; }
+.dashboard-hello { margin-bottom: 7px; font-size: 14px; color: var(--muted); }
+.dashboard-quicklinks { display: flex; flex-wrap: wrap; gap: 8px; margin: -4px 0 23px; }
+.dashboard-quicklinks button { display: inline-flex; align-items: center; gap: 8px; background: transparent; border: 1px solid var(--border); color: var(--ink); border-radius: 7px; padding: 8px 11px; font-size: 13px; }
+.dashboard-quicklinks button:hover { background: var(--surface); border-color: var(--primary); }
+.lente-shell .lente-inbox-page .inbox-layout { border-radius: 12px; height: clamp(500px, calc(100dvh - 213px), 900px); grid-template-columns: minmax(310px, 33%) minmax(0, 1fr); box-shadow: var(--shadow); }
+.lente-shell .inbox-list-head { min-height: 61px; padding: 16px; }
+.lente-shell .inbox-list-head h2 { font-size: 16px; }
+.lente-shell .inbox-results-count, .lente-shell .inbox-tabs button { font-size: 12px; }
+.lente-shell .inbox-filters { padding: 0 15px 13px; gap: 10px; }
+.lente-shell .search-box { min-height: 40px; border-radius: 7px; }
+.lente-shell .search-box input { font-size: 14px; }
+.lente-shell .conversation-head { padding: 20px; }
+.lente-shell .conversation-head h2 { font-size: 17px; }
+.lente-shell .chat-history { padding: 24px; background: color-mix(in srgb, var(--surface-soft) 75%, var(--surface)); }
+.lente-shell .chat-bubble { padding: 12px 15px; font-size: 15px; line-height: 1.6; border-radius: 12px; }
+.lente-shell .chat-readonly { padding: 17px 21px; font-size: 14px; line-height: 1.5; background: var(--surface-soft); }
+.lente-shell .chat-composer { padding: 16px 20px; }
+.lente-shell .chat-composer input { min-height: 43px; font-size: 15px; }
+#modal { border-radius: 17px; border: 1px solid var(--border); box-shadow: 0 24px 100px #0e243844; }
+#modal::backdrop { background: #122a3b66; backdrop-filter: blur(3px); }
+#modal .dialog-head { padding-bottom: 20px; }
+#modal .dialog-head h2 { font-size: 23px; letter-spacing: -.035em; }
+#modal label { font-size: 14px; }
+#modal input, #modal select, #modal textarea { min-height: 42px; font-size: 15px; border-radius: 8px; }
+#modal .btn { min-height: 42px; font-size: 14px; border-radius: 8px; }
+#modal .wizard-step-title { font-size: 18px; }
+#modal .wizard-step-description { font-size: 14px; line-height: 1.6; }
+@media (prefers-reduced-motion: no-preference) {
+  .nav-item, .btn, .dashboard-quicklinks button { transition: background .16s ease, border-color .16s ease, box-shadow .16s ease; }
+}
+@media (max-width: 1180px) {
+  .lente-shell { grid-template-columns: 224px minmax(0, 1fr); }
+  .lente-shell .main-content { padding: 26px 24px; }
+  .lente-shell .topbar { padding-inline: 24px; }
+  .lente-shell .lente-inbox-page .inbox-layout { grid-template-columns: minmax(278px, 36%) minmax(0, 1fr); }
+}
+@media (max-width: 850px) {
+  .lente-shell { grid-template-columns: minmax(0, 1fr); }
+  .lente-shell .sidebar { width: min(290px, 86vw); }
+  .lente-shell .main-content { padding: 22px 17px; }
+  .lente-shell .topbar { padding: 13px 17px; min-height: 65px; }
+  .lente-shell .breadcrumb .crumb-home { display: none; }
+  .lente-shell .workspace-footer { padding-inline: 17px; }
+  .lente-shell .shift-brief { padding: 17px; }
+  .lente-shell .page-head { align-items: flex-start; }
+  .lente-shell .chat-history { padding: 17px; }
+}
+@media (max-width: 600px) {
+  .lente-shell .top-actions { gap: 7px; }
+  .lente-shell .live-pill { max-width: 90px; }
+  .lente-shell .page-head { flex-wrap: wrap; }
+  .lente-shell .lente-inbox-page .inbox-layout { grid-template-columns: minmax(0, 1fr); height: calc(100dvh - 205px); }
+  .lente-shell .page-actions { width: 100%; }
+  .lente-shell .page-actions .btn { flex: 1; justify-content: center; }
+  .lente-shell .shift-counts dd { font-size: 22px; }
+  .lente-shell .data-table td { padding-block: 12px; }
+  #modal { width: calc(100% - 24px); max-height: calc(100dvh - 32px); padding: 21px; }
+}

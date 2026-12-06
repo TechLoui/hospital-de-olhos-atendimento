@@ -88,7 +88,7 @@ export function wizardForm(name, steps, submitLabel, { id = '', inline = false }
       <div class="wizard-actions">
         ${index ? '<button type="button" class="btn btn-secondary" data-step-prev>Voltar</button>' : inline ? '' : '<button type="button" class="btn btn-secondary" data-action="close-modal">Cancelar</button>'}
         ${index === steps.length - 1 ? `<button type="submit" class="btn btn-primary">${esc(submitLabel)}</button>` :
-          `<button type="button" class="btn btn-primary" data-step-next>Continuar ${icon('arrow', 16)}</button>`}
+          `<button type="button" class="btn btn-primary" data-step-next>Continuar</button>`}
       </div>
     </section>`).join('')}
   </form>`;

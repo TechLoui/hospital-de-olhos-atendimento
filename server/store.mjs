@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { applyAction, can, dispatchAvailable, getVisibleConversations, initialState } from '../src/operations.js';
 import { normalizeInboundMedia } from './whatsapp.mjs';
+import { applyAutomationAction, attachLeadClassification, classifyText, normalizeAutomation } from '../src/automation.js';
 
 const DAY = 86_400_000;
 const MAX_PHOTO_BYTES = 512 * 1024;
@@ -107,7 +108,7 @@ function jpegBytes(photo) {
   return bytes;
 }
 
-export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, renewAfterMs = 60_000 } = {}) {
+export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, renewAfterMs = 60_000, readCacheMs = 1000, classifier } = {}) {
   const meta = db.doc('hospitalOperations/main');
   const collection = (name) => meta.collection(name);
   const users = collection('users');
@@ -124,6 +125,35 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
   const outbox = collection('whatsappOutbox');
   const threadOwners = collection('whatsappThreadOwners');
   const openConversations = conversations.where('status', 'in', ['queued', 'active']);
+  // Share only revision-bound collection snapshots. Authentication and the
+  // requesting profile are checked in Firestore on every read, outside this
+  // cache. Presence leases are never included in the cached data.
+  const readSnapshots = new Map();
+  const readLoads = new Map();
+
+  async function sharedRead(transaction, metadata, kind, load) {
+    const revision = metadata.revision;
+    if (!Number.isSafeInteger(revision) || !(readCacheMs > 0)) return load();
+    const at = clock();
+    const key = `${revision}:${kind}`;
+    const cached = readSnapshots.get(key);
+    if (cached && cached.expiresAt > at) return cached.data;
+    const pending = readLoads.get(key);
+    if (pending) return pending;
+    const promise = load().then(data => {
+      // Keep memory bounded when revisions arrive continuously. A late load
+      // may repopulate an older revision, but it can never serve a newer one.
+      for (const [savedKey, saved] of readSnapshots) {
+        if (saved.revision < revision || saved.expiresAt <= clock()) readSnapshots.delete(savedKey);
+      }
+      readSnapshots.set(key, { revision, expiresAt: clock() + readCacheMs, data });
+      while (readSnapshots.size > 4) readSnapshots.delete(readSnapshots.keys().next().value);
+      return data;
+    });
+    readLoads.set(key, promise);
+    try { return await promise; }
+    finally { if (readLoads.get(key) === promise) readLoads.delete(key); }
+  }
 
   async function getUser(id) {
     if (!validId(id) || id === SYSTEM) return undefined;
@@ -279,20 +309,34 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
           flow: { options: [] }, settings: {},
         };
       }
-      const cutoff = iso(clock() - 31 * DAY);
-      const [team, sectors, reasons, open, recent, recentLeads, activeLeads, recentAudit] = await Promise.all([
-        rows(transaction, users), rows(transaction, departments), rows(transaction, categories),
-        rows(transaction, openConversations), rows(transaction, conversations.where('closedAt', '>=', cutoff)),
-        rows(transaction, leads.where('createdAt', '>=', cutoff)),
-        rows(transaction, leads.where('status', 'in', ['new', 'in_progress'])),
-        actor.role === 'admin' ? rows(transaction, audit.orderBy('at', 'desc').limit(150)) : [],
+      const [snapshot, recentAudit] = await Promise.all([
+        sharedRead(transaction, metadata, 'state', async () => {
+          const cutoff = iso(clock() - 31 * DAY);
+          const [team, sectors, reasons, open, recent, recentLeads, activeLeads] = await Promise.all([
+            rows(transaction, users), rows(transaction, departments), rows(transaction, categories),
+            rows(transaction, openConversations), rows(transaction, conversations.where('closedAt', '>=', cutoff)),
+            rows(transaction, leads.where('createdAt', '>=', cutoff)),
+            rows(transaction, leads.where('status', 'in', ['new', 'in_progress'])),
+          ]);
+          const visibleLeads = [...new Map([...activeLeads, ...recentLeads].map((lead) => [lead.id, lead])).values()];
+          return {
+            users: team, departments: sectors, categories: reasons,
+            conversations: [...open, ...recent].sort(compareActivity).map(preview),
+            leads: visibleLeads.sort((left, right) => right.createdAt.localeCompare(left.createdAt)),
+          };
+        }),
+        actor.role === 'admin'
+          ? sharedRead(transaction, metadata, 'audit', () => rows(transaction, audit.orderBy('at', 'desc').limit(150)))
+          : [],
       ]);
-      const visibleLeads = [...new Map([...activeLeads, ...recentLeads].map((lead) => [lead.id, lead])).values()];
+      // Never expose mutable references from one response to another caller.
+      const data = structuredClone(snapshot);
+      const actorIndex = data.users.findIndex(user => user.id === actorId);
+      if (actorIndex < 0) data.users.push(actor);
+      else data.users[actorIndex] = actor;
       return {
-        ...metadata, currentUserId: actorId, users: team, departments: sectors, categories: reasons,
-        conversations: [...open, ...recent].sort(compareActivity).map(preview),
-        leads: visibleLeads.sort((left, right) => right.createdAt.localeCompare(left.createdAt)),
-        audit: recentAudit,
+        ...metadata, ...data, currentUserId: actorId,
+        audit: structuredClone(recentAudit),
       };
     }, { readOnly: true });
   }
@@ -443,6 +487,22 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
       .sort((left, right) => left.at.localeCompare(right.at));
   }
 
+  async function observeIntakeState(transaction, metadata, recipient, phone) {
+    const [sectors, customer] = await Promise.all([
+      rows(transaction, departments),
+      customerRecords(transaction, conversations, recipient, phone),
+    ]);
+    const open = customer.filter(item => item.status === 'queued' || item.status === 'active')
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+    const existing = matchingConversation(open, recipient, phone);
+    // Observation records intake but cannot send or distribute work. Query only
+    // this contact's episodes; the live queue/team scan belongs to active mode.
+    return {
+      ...metadata, currentUserId: SYSTEM, users: [], departments: sectors, categories: [],
+      conversations: existing ? [preview(existing)] : [], leads: [], audit: [], onlineUserIds: [],
+    };
+  }
+
   async function receiveEcho(action) {
     const { externalId, recipient, phone, eventRef } = whatsappEvent(action);
     const body = text(action.text);
@@ -484,7 +544,9 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
       const metadata = requireMetadata(await transaction.get(meta));
       if ((await transaction.get(eventRef)).exists) return { revision: metadata.revision, duplicate: true };
       const [state, pending, alias, echoes] = await Promise.all([
-        actionState(transaction, metadata, SYSTEM, null, action),
+        metadata.whatsappChannel?.mode === 'observe'
+          ? observeIntakeState(transaction, metadata, recipient, phone)
+          : actionState(transaction, metadata, SYSTEM, null, action),
         transaction.get(recipientRef),
         phoneRef ? transaction.get(phoneRef) : null,
         readPendingEchoes(transaction, recipient, phone),
@@ -568,11 +630,15 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
       return receiveWhatsapp(action);
     }
     const actorRef = profileRef(actorId);
+    if (['saveTopic', 'saveAutomationSettings', 'classifyLead', 'saveCampaign', 'reviewLeadClassification', 'saveLeadConsent'].includes(action?.type)) {
+      return actAutomation(actorId, action, { sessionId });
+    }
     if (!action || !Object.hasOwn(actionPermissions, action.type)) invalid('Ação indisponível na operação.');
     if ((conversationActions.has(action.type) || action.type === 'updateLead') && !validId(action.id)) invalid('Identificador inválido.');
     if (action.type === 'saveUser' && (!validId(action.user?.id) || action.user.id === SYSTEM)) invalid('Vincule uma conta de acesso válida.');
     if (action.type === 'saveFlow') validateFlow(action.flow);
 
+    let createdLeads = [];
     await db.runTransaction(async (transaction) => {
       const metadata = requireMetadata(await transaction.get(meta));
       if (sessionId) requireRegistered(await transaction.get(sessionRef(sessionId)), actorId);
@@ -602,6 +668,7 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
         if (Array.from(text(action.text)).length > 4096) invalid('A mensagem pode ter até 4096 caracteres.');
       }
       const next = perform(state, action, { at, allowCreateWithId: action.type === 'saveUser' && allowCreateWithId });
+      createdLeads = action.type === 'close' ? next.leads.filter(lead => !state.leads.some(previous => previous.id === lead.id)).map(lead => lead.id) : [];
       if (action.type === 'reply') {
         const outboxRef = outbox.doc(randomUUID());
         const message = next.conversations.find((item) => item.id === action.id).messages.at(-1);
@@ -614,6 +681,99 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
         }));
       }
       writeState(transaction, state, next);
+    });
+    for (const leadId of createdLeads) {
+      try { await classifyCreatedLead(leadId, action.id); }
+      catch { /* Optional classification must never undo a completed attendance. */ }
+    }
+    return read(actorId, { sessionId });
+  }
+
+  async function classifyCreatedLead(leadId, conversationId) {
+    const input = await db.runTransaction(async transaction => {
+      const metadata = requireMetadata(await transaction.get(meta));
+      const automation = normalizeAutomation(metadata.automation);
+      if (!automation.settings.classificationEnabled) return null;
+      const lead = documentData(await transaction.get(leads.doc(leadId)));
+      if (!lead || lead.conversationId !== conversationId || lead.classification?.source === 'human') return null;
+      const [sectors, messages] = await Promise.all([
+        rows(transaction, departments),
+        rows(transaction, conversations.doc(conversationId).collection('messages').orderBy('sequence', 'desc').limit(12)),
+      ]);
+      const topics = automation.topics.filter(topic => topic.active && sectors.some(sector => sector.id === topic.departmentId && sector.active));
+      const message = messages.find(item => item.from === 'patient' && !item.media);
+      return { lead, automation: metadata.automation, settings: automation.settings, topics, text: message?.text ?? '' };
+    }, { readOnly: true });
+    if (!input) return;
+    const result = classifier ? await classifier.classify({ text: input.text, topics: input.topics, settings: input.settings })
+      : input.settings.provider === 'rules' ? classifyText(input.text, input.topics) : null;
+    await db.runTransaction(async transaction => {
+      const metadata = requireMetadata(await transaction.get(meta));
+      const lead = documentData(await transaction.get(leads.doc(leadId)));
+      if (!isDeepStrictEqual(lead, input.lead) || !isDeepStrictEqual(metadata.automation, input.automation)) return;
+      const destination = result && input.topics.find(topic => topic.id === result.topicId);
+      if (destination && !documentData(await transaction.get(departments.doc(destination.departmentId)))?.active) return;
+      const classified = attachLeadClassification(lead, result, input.settings, iso(clock()));
+      if (destination && input.settings.requireReview === false) classified.departmentId = destination.departmentId;
+      transaction.set(leads.doc(leadId), classified);
+      transaction.update(meta, { revision: metadata.revision + 1 });
+    });
+  }
+
+  async function actAutomation(actorId, action, { sessionId } = {}) {
+    const actorRef = profileRef(actorId);
+    await db.runTransaction(async transaction => {
+      const metadata = requireMetadata(await transaction.get(meta));
+      if (sessionId) requireRegistered(await transaction.get(sessionRef(sessionId)), actorId);
+      const actor = requireSession(documentData(await transaction.get(actorRef)));
+      const [sectors, leadSnapshot] = await Promise.all([
+        rows(transaction, departments),
+        action.id ? transaction.get(leads.doc(String(action.id))) : null,
+      ]);
+      const lead = leadSnapshot?.exists ? documentData(leadSnapshot) : null;
+      let subjects = [];
+      if (action.type === 'classifyLead' && lead?.conversationId) {
+        const conversation = documentData(await transaction.get(conversations.doc(lead.conversationId)));
+        if (conversation) {
+          const messages = await rows(transaction, conversations.doc(lead.conversationId).collection('messages').orderBy('sequence', 'desc').limit(12));
+          subjects = [{ ...conversation, messages }];
+        }
+      }
+      const state = { ...metadata, currentUserId: actorId, users: [actor], departments: sectors, conversations: subjects, leads: lead ? [lead] : [], audit: [], automation: normalizeAutomation(metadata.automation) };
+      const next = applyAutomationAction(state, action, { actorId, now: iso(clock()) });
+      transaction.update(meta, { automation: next.automation, revision: metadata.revision + 1 });
+      writeRows(transaction, leads, state.leads, next.leads);
+      writeRows(transaction, audit, [], next.audit);
+    });
+    return read(actorId, { sessionId });
+  }
+
+  async function classifyLead(actorId, leadId, { classifier, sessionId } = {}) {
+    const snapshot = await read(actorId, { sessionId });
+    const actor = requireSession(snapshot.users.find(user => user.id === actorId));
+    if (!['admin', 'supervisor'].includes(actor.role)) throw new StoreError('forbidden', 403, 'Seu perfil não pode classificar leads.');
+    const lead = snapshot.leads.find(item => item.id === leadId && (actor.role === 'admin' || actor.departmentIds.includes(item.departmentId)));
+    if (!lead) throw new StoreError('not_found', 404, 'Lead indisponível.');
+    if (lead.classification?.source === 'human') return snapshot;
+    const automation = normalizeAutomation(snapshot.automation);
+    if (!automation.settings.classificationEnabled) return snapshot;
+    const conversation = await readConversation(actorId, lead.conversationId, { sessionId });
+    const message = [...conversation.messages].reverse().find(item => item.from === 'patient' && !item.media);
+    const topics = automation.topics.filter(topic => topic.active && snapshot.departments.some(department => department.active && department.id === topic.departmentId));
+    const result = classifier ? await classifier.classify({ text: message?.text ?? '', topics, settings: automation.settings }) : classifyText(message?.text ?? '', topics);
+    await db.runTransaction(async transaction => {
+      const metadata = requireMetadata(await transaction.get(meta));
+      if (sessionId) requireRegistered(await transaction.get(sessionRef(sessionId)), actorId);
+      const freshActor = requireSession(documentData(await transaction.get(profileRef(actorId))));
+      const freshLead = documentData(await transaction.get(leads.doc(leadId)));
+      if (!freshLead || !['admin', 'supervisor'].includes(freshActor.role) || (freshActor.role !== 'admin' && !freshActor.departmentIds.includes(freshLead.departmentId))) throw new StoreError('forbidden', 403, 'Lead indisponível.');
+      if (!isDeepStrictEqual(metadata.automation, snapshot.automation) || !isDeepStrictEqual(freshLead, lead)) throw new StoreError('conflict', 409, 'O lead mudou. Atualize e tente novamente.');
+      const destination = result && topics.find(topic => topic.id === result.topicId);
+      if (destination && !documentData(await transaction.get(departments.doc(destination.departmentId)))?.active) throw new StoreError('conflict', 409, 'O departamento do assunto mudou. Atualize e tente novamente.');
+      const classified = attachLeadClassification(freshLead, result, automation.settings, iso(clock()));
+      if (destination && automation.settings.requireReview === false && (freshActor.role === 'admin' || freshActor.departmentIds.includes(destination.departmentId))) classified.departmentId = destination.departmentId;
+      transaction.set(leads.doc(leadId), classified);
+      transaction.update(meta, { revision: metadata.revision + 1 });
     });
     return read(actorId, { sessionId });
   }
@@ -680,6 +840,7 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
     init, read, act, getUser, readConversation, readMedia, setPasswordChanged, subscribe,
     registerSession, getSession, endSession, renewPresence,
     configureChannelMode,
+    classifyLead,
     setProfilePhoto, getProfilePhoto, markNotificationsRead,
   };
 }

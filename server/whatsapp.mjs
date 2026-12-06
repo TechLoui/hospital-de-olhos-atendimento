@@ -317,17 +317,22 @@ function safeInline(media, mime, bytes) {
 /** The version and token come from server config. Successful Graph responses acknowledge
  * acceptance only; sent/delivered/read are learned from webhooks. */
 export function createWhatsAppClient({
-  phoneNumberId, accessToken, apiVersion, timeoutMs = 10_000, mediaTimeoutMs = 20_000, fetchImpl = globalThis.fetch,
+  phoneNumberId, accessToken, apiVersion, timeoutMs = 10_000, mediaTimeoutMs = 20_000, fetchImpl = globalThis.fetch, accessTokenProvider,
 } = {}) {
   if (typeof phoneNumberId !== 'string' || !digits.test(phoneNumberId) ||
       typeof apiVersion !== 'string' || !/^v\d{1,3}\.\d{1,2}$/.test(apiVersion) ||
       typeof accessToken !== 'string' || !/^[\x21-\x7E]+$/.test(accessToken) ||
       !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000 ||
       !Number.isInteger(mediaTimeoutMs) || mediaTimeoutMs < 1 || mediaTimeoutMs > 120_000 ||
-      typeof fetchImpl !== 'function') {
+      typeof fetchImpl !== 'function' || (accessTokenProvider !== undefined && typeof accessTokenProvider !== 'function')) {
     throw new TypeError('Configure o ID do número, o token de acesso e a versão da Graph API.');
   }
   const endpoint = `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`;
+  async function bearerToken() {
+    const value = accessTokenProvider ? await accessTokenProvider() : accessToken;
+    if (typeof value !== 'string' || !/^[\x21-\x7E]{1,4096}$/.test(value)) throw new TypeError('Credencial do canal indisponível.');
+    return value;
+  }
 
   async function getMedia(input, { signal: callerSignal } = {}) {
     const media = normalizeInboundMedia(input);
@@ -335,7 +340,6 @@ export function createWhatsAppClient({
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), mediaTimeoutMs);
     const signal = callerSignal ? AbortSignal.any([controller.signal, callerSignal]) : controller.signal;
-    const options = { method: 'GET', redirect: 'manual', headers: { Authorization: `Bearer ${accessToken}` }, signal };
     const check = async response => {
       if (response.status === 404 || response.status === 410) {
         await response.body?.cancel();
@@ -348,6 +352,7 @@ export function createWhatsAppClient({
       return response;
     };
     try {
+      const options = { method: 'GET', redirect: 'manual', headers: { Authorization: `Bearer ${await bearerToken()}` }, signal };
       const metadataResponse = await check(await fetchImpl(`https://graph.facebook.com/${apiVersion}/${media.id}?phone_number_id=${phoneNumberId}`, options));
       let metadata;
       try { metadata = JSON.parse((await mediaBytes(metadataResponse, 64 * 1024, signal, 502)).toString('utf8')); }
@@ -402,7 +407,7 @@ export function createWhatsAppClient({
     try {
       response = await fetchImpl(endpoint, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${await bearerToken()}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
         redirect: 'error',
         signal: controller.signal,
@@ -439,6 +444,12 @@ export function createWhatsAppClient({
     },
     sendMenu(to, menu, options) {
       return send(to, { type: 'interactive', interactive: listMessage(menu) }, options);
+    },
+    sendTemplate(to, template, options) {
+      if (!template || typeof template.name !== 'string' || !/^[a-z][a-z0-9_]{0,511}$/.test(template.name)
+        || typeof template.language !== 'string' || !/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(template.language)
+        || Object.keys(template).some(key => !['name', 'language'].includes(key))) throw new TypeError('Confira o nome e o idioma do modelo aprovado.');
+      return send(to, { type: 'template', template: { name: template.name, language: { code: template.language } } }, options);
     },
   };
 }

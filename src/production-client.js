@@ -60,6 +60,12 @@ export const productionClient = {
   resetPassword: (email) => request('password-reset', { email }),
   savePhoto: (data) => request('profile/photo', { data }),
   readNotifications: () => request('notifications/read', {}),
+  testClassification: (text) => request('automation/test', { text }),
+  draftMessage: (value) => request('automation/draft', value),
+  previewCampaign: (campaignId) => request('campaigns/preview', { campaignId }),
+  launchCampaign: (value) => request('campaigns/launch', value),
+  beginMetaConnection: () => request('integrations/meta/begin', {}),
+  completeMetaConnection: (value) => request('integrations/meta/complete', value),
 };
 
 export function watchProductionState({ onState, onOpen, onError, onSessionEnded }) {
