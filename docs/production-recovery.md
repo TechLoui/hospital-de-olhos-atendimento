@@ -1,20 +1,22 @@
 # Recuperação da central
 
-## Estado registrado em 24/11/2026
+## Estado registrado em 06/12/2026
 
 - Projeto: `hdo-rio-verde---atendimento`.
 - Firestore Standard: banco `(default)`, região `southamerica-east1` (São Paulo).
-- Plano mantido: **Spark**. O responsável decidiu não alterar o faturamento neste momento; Blaze e backups gerenciados foram adiados.
-- Backup agendado: ainda não ativado. A proposta de retenção inicial de **7 dias** não foi aplicada.
-- Cópia local criptografada: também adiada por decisão explícita do responsável de deixar o backup diário pendente. Nenhuma exportação, automação ou tarefa agendada foi criada.
+- Plano: **Blaze**, ativado pelo responsável e confirmado pela API de faturamento em 06/12/2026. A leitura simples e a leitura transacional do banco voltaram a responder após a propagação.
+- Backup diário agendado, com retenção de **7 dias** (`604800s`). Recurso: `projects/hdo-rio-verde---atendimento/databases/(default)/backupSchedules/05e62893-ab48-47e0-956a-00bb3bcd8ac2`, criado em 06/12/2026 às 16:23:38 no horário de Brasília.
+- A primeira cópia ainda não apareceu na listagem após a criação do agendamento. O agendamento foi relido e confirmado, mas produção da cópia e restauração continuam sem validação.
+- Cópia local criptografada: permanece adiada. Não foi criada exportação ou tarefa de backup neste computador; o agendamento aplicado é gerenciado pelo Firestore.
+- Central publicada: `/healthz` e login administrativo responderam HTTP 200 após a propagação do faturamento e reinício do processo. O administrador ainda deve trocar a senha inicial. O canal permanece em `observe`, sem respostas ou campanhas reais.
 - Não há cópia separada do Firebase Authentication configurada neste procedimento.
 - Anexos recebidos: o Firestore guarda os identificadores e metadados; os bytes são consultados na Meta sob demanda, com limite de 20 MB. Um futuro backup do Firestore não arquiva esses arquivos. A disponibilidade dos arquivos recebidos na Meta é temporária, de até sete dias. [Mídia na Cloud API](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-phone-numbers/media).
 
-## Referência futura: backups gerenciados
+## Configuração dos backups gerenciados
 
-As etapas desta seção e o teste de restauração gerenciado abaixo dependem de uma futura decisão de usar o Blaze. Não fazem parte da configuração Spark atualmente escolhida.
+O agendamento diário acima está aplicado. Não criar outro agendamento diário nem alterar sua retenção sem necessidade. A referência abaixo descreve a manutenção dessa configuração; o teste de restauração depende da primeira cópia disponível.
 
-Se o hospital optar por esse caminho, após confirmar o Blaze, abrir **Firestore → Recuperação de desastres** ou, no Google Cloud, **Firestore → Bancos de dados → Backups programados → Editar**. Selecionar o banco `(default)`, habilitar **Diário**, configurar a retenção aprovada e salvar.
+No console, abrir **Firestore → Recuperação de desastres** ou, no Google Cloud, **Firestore → Bancos de dados → Backups programados → Editar**. Conferir o banco `(default)`, frequência **Diária** e retenção de **7 dias**.
 
 Conferir novamente banco, região, recorrência e retenção. A hora exata do backup é determinada pelo serviço. O agendamento salvo ainda não comprova que uma cópia foi produzida: verificar a lista de backups, seu estado e horário antes de registrar uma recuperação como validada.
 

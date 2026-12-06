@@ -1,6 +1,6 @@
 # Automação e conexão do WhatsApp
 
-Preparação em 06/12/2026. A publicação e a validação final desta revisão ainda precisam ser confirmadas.
+Revisão publicada em 06/12/2026 no Railway e na prévia do Sites. A suíte local passou com 111 testes, incluindo os emuladores Firebase. O login de produção foi validado após a ativação do Blaze. A revisão visual final no celular permanece pendente por indisponibilidade do acesso ao navegador.
 
 ## O administrador configura
 
@@ -40,8 +40,8 @@ O fluxo inicial exige `META_CHANNEL_MODE=observe`, valida app, permissões, núm
 
 ## Antes de ativar
 
-O Firestore retornou `RESOURCE_EXHAUSTED`, código 8. A recuperação precisa de verificação real; cache e testes locais não a comprovam. Plano e backup não foram alterados.
+O responsável ativou o Blaze em 06/12/2026. Após a propagação, o banco voltou a responder, `/healthz` retornou HTTP 200 e o login administrativo foi validado na central publicada. O backup diário foi agendado com retenção de 7 dias; a primeira cópia e o teste de restauração ainda não foram validados. Consulte [Recuperação da central](production-recovery.md).
 
 O processo usa `/livez` para a verificação de inicialização no Railway. A prontidão do banco continua em `/healthz`, com HTTP 503 quando indisponível. Assim, o frontend e as páginas públicas podem ser atualizados sem apresentar a operação do banco como recuperada. O monitoramento operacional deve consultar `/healthz`.
 
-Antes de ativar: concluir Meta e DeepSeek, coordenar a integração anterior, cadastrar a equipe e registrar implantação, testes finais e revisão visual. O atendimento ativo depende também de um teste completo no número real.
+Antes de ativar: concluir a conexão oficial na Meta, coordenar o controle do número, trocar a senha inicial do administrador, cadastrar a equipe e os assuntos, revisar a autorização de processamento pela DeepSeek e concluir a revisão visual. O atendimento ativo depende também de um teste completo no número real. O canal e as campanhas permanecem desativados para envios nesta etapa.
