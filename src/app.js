@@ -9,10 +9,12 @@ import { applyAutomationAction, classifyText, normalizeAutomation } from './auto
 import { renderAutomation, renderAutomationModal } from './automation-views.js';
 import { prepareMetaBusiness } from './meta-connect.js';
 import { createPageMotion } from './page-identity.js';
+import { createReplyDrafts } from './reply-drafts.js';
 
 const root = document.querySelector('#app');
 const modal = document.querySelector('#modal');
 const pageMotion = createPageMotion();
+const replyDrafts = createReplyDrafts();
 const iconSheet = new Image();
 iconSheet.onload = () => document.documentElement.classList.add('icon-sheet-ready');
 iconSheet.src = '/brand/icons-3d-v2.png';
@@ -127,6 +129,7 @@ function clearAdminSession() {
   leadDrafts.clear();
   preparedMetaConnection = undefined;
   pageMotion.reset();
+  replyDrafts.clear();
   delete view.campaignPreview;
 }
 const groups = [
@@ -321,6 +324,15 @@ function resetAdminFilters() {
   root.querySelector('[data-admin-filter="query"]')?.focus({ preventScroll: true });
 }
 
+function setReplyBusy(form, busy) {
+  if (busy) { form.dataset.busy = 'true'; form.setAttribute('aria-busy', 'true'); }
+  else { delete form.dataset.busy; form.removeAttribute('aria-busy'); }
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = busy;
+  button.setAttribute('aria-label', busy ? 'Enviando mensagem' : 'Enviar mensagem');
+  button.innerHTML = icon(busy ? 'clock' : 'send', 18) + `<span>${busy ? 'Enviando…' : 'Enviar'}</span>`;
+}
+
 function render(preserveSearch = false) {
   if (!state) return;
   if (state.mustChangePassword) {
@@ -328,8 +340,15 @@ function render(preserveSearch = false) {
     return;
   }
   const actor = currentUser(state);
+  const sameDraftActor = replyDrafts.scope(actor.id);
+  const previousComposer = root.querySelector('#message');
+  if (sameDraftActor && previousComposer) replyDrafts.set(previousComposer.form.elements.id.value, previousComposer.value);
+  replyDrafts.retain(getVisibleConversations(state).filter(conversation => conversation.status === 'active'
+    && (actor.role !== 'agent' || conversation.agentId === actor.id)).map(conversation => conversation.id));
   if (!allowed(view.page)) locationToView();
   const filterFocus = adminFilterFocus();
+  const controlAction = document.activeElement?.dataset.action;
+  const retainControl = ['inbox-department', 'dashboard-range', 'report-range'].includes(controlAction);
   const queued = getVisibleConversations(state).filter(c => c.status === 'queued').length;
   const unread = notifications().filter(notice => notice.unread).length;
   const cursor = preserveSearch ? document.activeElement?.selectionStart : null;
@@ -360,6 +379,12 @@ function render(preserveSearch = false) {
   </div>`;
   const chat = document.querySelector('#chat-history');
   if (chat) chat.scrollTop = chat.scrollHeight;
+  const composer = root.querySelector('#message');
+  if (composer) {
+    const id = composer.form.elements.id.value;
+    composer.value = replyDrafts.get(id);
+    if (replyDrafts.isSending(id)) setReplyBusy(composer.form, true);
+  }
   if (preserveSearch) {
     const input = root.querySelector('[data-action="inbox-search"]');
     input?.focus();
@@ -367,6 +392,7 @@ function render(preserveSearch = false) {
   }
   restoreLeadDrafts(root);
   restoreAdminFilterFocus(filterFocus);
+  if (retainControl) root.querySelector(`[data-action="${controlAction}"]`)?.focus({ preventScroll: true });
   syncAdminFilterReset();
   const metaButton = root.querySelector('[data-action="meta-connect"]');
   if (metaButton && Date.parse(preparedMetaConnection?.expiresAt) > Date.now()) metaButton.textContent = 'Continuar na Meta';
@@ -426,8 +452,6 @@ function renderRealtime() {
   const historyPosition = history && history.scrollHeight - history.scrollTop - history.clientHeight > 24
     ? history.scrollTop : null;
   const composer = root.querySelector('#message');
-  const conversationId = composer?.form.elements.id?.value;
-  const draft = composer?.value;
   const wasTyping = composer && active === composer;
   const start = wasTyping ? composer.selectionStart : null;
   const end = wasTyping ? composer.selectionEnd : null;
@@ -435,8 +459,7 @@ function renderRealtime() {
   const nextHistory = root.querySelector('#chat-history');
   if (nextHistory && historyPosition !== null) nextHistory.scrollTop = historyPosition;
   const nextComposer = root.querySelector('#message');
-  if (nextComposer && nextComposer.form.elements.id?.value === conversationId) {
-    nextComposer.value = draft ?? '';
+  if (nextComposer && nextComposer.form.elements.id?.value === composer?.form.elements.id?.value) {
     if (wasTyping) {
       nextComposer.focus();
       if (start !== null) nextComposer.setSelectionRange(start, end);
@@ -791,7 +814,7 @@ function exportLeads() {
 }
 
 function showFormError(form, message) {
-  if (!form.isConnected) return;
+  if (!form.isConnected) { notify(message, true); return; }
   const feedback = form.querySelector('[data-auth-feedback]');
   if (feedback) {
     feedback.className = 'auth-feedback auth-feedback-error';
@@ -1036,10 +1059,12 @@ root.addEventListener('input', e => {
     return;
   }
   markFormEdited(e.target);
-  if (e.target.dataset.action === 'inbox-search') { view.query = e.target.value; view.selected = null; render(true); }
+  if (e.target.id === 'message') replyDrafts.set(e.target.form.elements.id.value, e.target.value);
+  if (e.target.dataset.action === 'inbox-search' && !e.isComposing) { view.query = e.target.value; view.selected = null; render(true); }
 });
 root.addEventListener('compositionend', e => {
   if (e.target.dataset.adminFilter === 'query') updateAdminFilter(e.target);
+  if (e.target.dataset.action === 'inbox-search') { view.query = e.target.value; view.selected = null; render(true); }
 });
 modal.addEventListener('click', e => { if (e.target === modal) modal.close(); });
 document.addEventListener('submit', async e => {
@@ -1055,7 +1080,9 @@ document.addEventListener('submit', async e => {
   const authForm = ['login', 'password-reset', 'password-change'].includes(kind);
   if (authForm ? !isProduction() : (!state || state.mustChangePassword)) return;
   if (isProduction() && (kind === 'simulate' || kind === 'profile')) return;
+  if (kind === 'reply' && !replyDrafts.begin(v.id)) return;
   form.dataset.busy = 'true';
+  if (kind === 'reply') setReplyBusy(form, true);
   if (submit) submit.disabled = true;
   if (authForm) {
     try {
@@ -1079,7 +1106,13 @@ document.addEventListener('submit', async e => {
       followId = existing?.id ?? state.conversations.find(c => !before.has(c.id))?.id;
       return existing ? 'Mensagem adicionada ao atendimento de teste.' : 'Atendimento de teste criado.';
     },
-    reply: async () => { await update({type:'reply',id,text:v.text}); },
+    reply: async () => {
+      await update({type:'reply',id,text:v.text});
+      if (epoch !== sessionEpoch) return;
+      replyDrafts.sent(id, v.text);
+      const composer = root.querySelector('#message');
+      if (composer?.form.elements.id.value === id && composer.value === v.text) composer.value = '';
+    },
     close: async () => { await update({type:'close',id,categoryId:v.categoryId,notes:v.notes}); view.tab = 'all'; return state.leads.some(l => l.conversationId === id) ? 'Atendimento encerrado e lead encaminhado.' : 'Atendimento encerrado.'; },
     transfer: async () => { await update({type:'transfer',id,departmentId:v.departmentId}); view.tab = 'all'; return 'Atendimento transferido.'; },
     profile: async () => { await update({type:'switchUser',id}); switchProfile = true; return 'Perfil de demonstração atualizado.'; },
@@ -1145,13 +1178,21 @@ document.addEventListener('submit', async e => {
     }
     else if (followId) go('inbox',followId);
     else render();
-    if (kind === 'reply') root.querySelector('#message')?.focus();
+    if (kind === 'reply') {
+      const composer = root.querySelector('#message');
+      if (composer?.form.elements.id.value === id) composer.focus({ preventScroll: true });
+    }
     if (message) notify(message);
   } catch (error) {
     if (epoch === sessionEpoch && !handleAuthError(error)) showFormError(form, error.message);
   } finally {
     delete form.dataset.busy;
     if (submit) submit.disabled = false;
+    if (kind === 'reply' && epoch === sessionEpoch) {
+      replyDrafts.finish(id);
+      const composer = root.querySelector('#message');
+      if (composer?.form.elements.id.value === id) setReplyBusy(composer.form, false);
+    }
   }
 });
 boot();
