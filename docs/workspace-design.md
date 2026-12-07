@@ -2,7 +2,7 @@
 
 Revisão de 07/12/2026.
 
-O refinamento preserva a logo, as imagens e a paleta azul com taupe. `src/workspace-design.css` reúne os novos ajustes de estrutura, espaçamento, escala de texto e comportamento responsivo.
+O refinamento preserva a logo, as imagens e a paleta azul com taupe. `src/workspace-design.css` reúne os ajustes de estrutura e `src/mobile-chat.css` define a experiência de chat no celular.
 
 ## Ícones gerados
 
@@ -55,6 +55,18 @@ Abas extensas, como Automação, Relatórios, WhatsApp, Pré-atendimento e Prefe
 - A barra inferior indica quando a aba atual está no menu completo. Em celular na horizontal, com ponteiro de toque e tela baixa de até 960 pixels, os atalhos inferiores usam uma faixa compacta. A conversa aberta continua priorizando histórico e composição.
 - O seletor de tema está disponível na gaveta; o cabeçalho estreito prioriza a aba atual, notificações e conta. O estado da conexão permanece acessível ao leitor de tela.
 
+## Conversas no celular
+
+A Caixa de entrada usa uma estrutura própria de aplicativo de mensagens: lista sem card externo, cabeçalho com menu, notificações e conta, busca em largura útil e filtros de situação em botões horizontais. O seletor de departamento fica sob demanda; escolher um setor fecha esse painel e devolve o foco ao acionador.
+
+Abrir um contato apresenta a conversa em tela inteira, com nome, telefone, mensagens e composição. Dados do atendimento, transferência e encerramento ficam em um menu de ações. A opção Assumir permanece disponível na base da conversa quando as regras de presença, departamento e capacidade permitem.
+
+O campo de mensagem aceita várias linhas e cresce até um limite proporcional à altura disponível. Enter insere uma linha no celular; no desktop, Enter envia e Shift+Enter insere uma linha. O estado visual acompanha a altura e o deslocamento de `visualViewport`, sem recriar o rascunho durante esse ajuste.
+
+Abrir uma conversa pela lista mobile cria uma entrada no histórico do navegador. Voltar pelo aplicativo ou navegador restaura a lista e sua posição; avançar ou reabrir o contato mantém o rascunho ainda não enviado. Falhas de envio, bloqueio do canal, conversas de outro responsável e encerramentos mantêm os avisos e as restrições existentes.
+
+As demais abas mobile recebem títulos e ilustrações mais compactos e ações primárias em uma linha inteira. Os ícones 3D existentes continuam na navegação; os controles do chat mantêm símbolos funcionais com rótulos acessíveis.
+
 ## Formulários e acessibilidade
 
 Cadastros por etapas têm cabeçalho e ações separados da área rolável de campos. No celular, as janelas assumem formato de painel inferior. Campos usam texto de 16 pixels para evitar zoom automático em dispositivos compatíveis, e as áreas seguras da tela recebem espaço próprio.
@@ -68,5 +80,7 @@ O CSS foi analisado por Lightning CSS sem avisos. A interação foi exercitada e
 A revisão dos diretórios também validou em DOM simulado as contagens de ocupação, o atalho de departamento, a sincronização das etapas dos leads e a preservação de rascunhos durante a filtragem. A suíte Node passou em 142 testes, com um cenário de emuladores Firebase não executado nesta mudança de frontend.
 
 A revisão dos perfis percorreu as 13 rotas administrativas, conferiu as quatro rotas de supervisão e as duas de atendimento, rejeitou uma rota restrita e exercitou atalhos internos, preservação dos campos ao abrir o menu, foco de retorno e o modo horizontal. São contas locais fictícias; não foram criadas contas reais nem enviadas mensagens.
+
+A revisão do chat adicionou 16 cenários em DOM simulado: filtros, cabeçalho próprio, histórico do navegador, retorno à rolagem, rascunho multilinha, redimensionamento do teclado, ações do contato e restrição dos detalhes por visibilidade da conversa. Também foram repetidos os cenários de atualização de recibos e preservação dos formulários. Esses testes não substituem inspeção visual em navegador ou aparelhos reais.
 
 Essas verificações não confirmam pixels, ausência de recortes ou aparência em dispositivos reais. O controle do navegador desta conversa continua indisponível, portanto a conferência visual permanece pendente.

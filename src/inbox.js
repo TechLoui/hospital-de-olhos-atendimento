@@ -89,25 +89,30 @@ function inboxList({ actor, state, view, matches, scoped, tab, selected, departm
     tab === 'queued' ? 'As conversas que aguardam atribuição aparecem aqui.' : 'As conversas disponíveis para o seu perfil aparecem aqui.';
   return `<aside class="inbox-list" aria-labelledby="inbox-conversations-title">
     <div class="inbox-list-head">
-      <h2 id="inbox-conversations-title">Conversas</h2>
+      <button type="button" class="icon-button inbox-menu-trigger" data-action="menu" aria-controls="sidebar" aria-expanded="false" aria-label="Abrir menu">${icon('menu', 22)}</button>
+      <h2 id="inbox-conversations-title" tabindex="-1">Conversas</h2>
       <span class="inbox-results-count" role="status">
         <span aria-hidden="true">${count.format(matches.length)}</span><span class="sr-only">${conversationCount(matches.length)}</span>
       </span>
+      <div class="inbox-mobile-tools"><button type="button" class="icon-button" data-action="modal" data-modal="notifications" aria-label="Ver notificações">${icon('bell', 21)}</button><button type="button" class="inbox-account" data-action="modal" data-modal="profile" aria-label="Minha conta: ${esc(actor.name)}">${avatar(actor.name, 34, actor.avatarUrl)}</button></div>
     </div>
     <div class="inbox-filters">
+      <div class="inbox-search-row">
       <label class="search-box">${icon('search', 17)}<input data-action="inbox-search" aria-label="Buscar conversa" type="search"
         autocomplete="off" placeholder="Nome, telefone ou mensagem" value="${esc(view.query ?? '')}"></label>
+      <button type="button" class="inbox-filter-toggle icon-button${view.department ? ' has-filter' : ''}" data-action="inbox-filters" aria-controls="inbox-department-panel" aria-expanded="${Boolean(view.inboxFilters)}" aria-label="${view.department ? 'Alterar filtro de departamento' : 'Filtrar por departamento'}">${icon('sliders', 20)}${view.department ? '<i aria-hidden="true"></i>' : ''}</button>
+      </div>
       <div class="inbox-tabs" role="group" aria-label="Status da conversa">
         ${tabs.map(([key, label]) => `<button type="button" class="${tab === key ? 'is-active' : ''}" data-action="inbox-tab"
           data-id="${key}" aria-pressed="${tab === key}" aria-label="${label}, ${conversationCount(counts[key])}">
           ${label}${key === 'queued' && counts[key] ? `<span class="inbox-tab-count" aria-hidden="true">${count.format(counts[key])}</span>` : ''}
         </button>`).join('')}
       </div>
-      <label class="inbox-dept-filter">${icon('building', 16)}
+      <div class="inbox-department-panel" id="inbox-department-panel"><label class="inbox-dept-filter">${icon('building', 16)}
         <select data-action="inbox-department" aria-label="Filtrar por departamento">
           ${selectOptions([['', 'Todos os departamentos'], ...departments.map(({ id, name }) => [id, name])], view.department)}
         </select>${icon('chevron-down', 14)}
-      </label>
+      </label></div>
     </div>
     ${matches.length ? `<ul class="conversation-list" aria-label="${tab === 'queued' ? 'Fila em ordem de chegada' : 'Conversas neste filtro'}">
       ${matches.map((conversation) => listItem(conversation, selected, departmentName(conversation.departmentId), tab, today)).join('')}
@@ -225,6 +230,10 @@ function inboxConversation({ state, actor, selected, visible, departmentName, to
           aria-label="Encerrar atendimento" title="Encerrar atendimento" data-id="${esc(selected.id)}">${icon('check', 17)}<span>Encerrar</span></button>` : ''}
         ${mayClaim ? `<button type="button" class="btn btn-primary" data-action="claim" data-id="${esc(selected.id)}">${icon('user-round-check', 17)} Assumir</button>` : ''}
       </div>
+      <details class="conversation-overflow"><summary class="icon-button" aria-label="Ações e detalhes do atendimento">${icon('more', 22)}</summary><div class="conversation-overflow-panel">
+        <button type="button" data-action="modal" data-modal="conversation-details" data-id="${esc(selected.id)}">${icon('info', 18)} Dados do atendimento</button>
+        ${canOperate ? `<button type="button" data-action="modal" data-modal="transfer" data-id="${esc(selected.id)}">${icon('transfer', 18)} Transferir</button><button type="button" data-action="modal" data-modal="close" data-id="${esc(selected.id)}">${icon('check-circle', 18)} Encerrar atendimento</button>` : ''}
+      </div></details>
     </header>
     <div class="conversation-context">
       <span class="inbox-context-status" data-status="${esc(selected.status)}"><i></i>${esc(statuses[selected.status] ?? '—')}</span>
@@ -239,9 +248,9 @@ function inboxConversation({ state, actor, selected, visible, departmentName, to
     </div>
     ${canReply ? `<form class="chat-composer" data-form="reply">
       <input type="hidden" name="id" value="${esc(selected.id)}"><label class="sr-only" for="message">Mensagem</label>
-      <input id="message" name="text" required maxlength="2000" autocomplete="off" placeholder="Digite sua mensagem…">
+      <textarea id="message" name="text" rows="1" required maxlength="2000" autocomplete="off" placeholder="Mensagem" aria-label="Mensagem"></textarea>
       <button type="submit" class="btn btn-primary" aria-label="Enviar mensagem">${icon('send', 18)}<span>Enviar</span></button>
-    </form>` : `<div class="chat-readonly${selected.status === 'closed' ? ' chat-readonly-closed' : ''}">${icon(observe || ownerBlocked ? 'lock' : noticeIcon, 17)}<span>${selected.status === 'closed' ? 'Atendimento encerrado. O histórico permanece disponível.' : observe ? 'Canal em observação. As mensagens recebidas ficam visíveis; o envio está desabilitado.' : ownerBlocked ? 'Esta conversa está sob controle de outro provedor. O envio está bloqueado.' : notice}</span>${selected.status === 'closed' ? next
+    </form>` : `<div class="chat-readonly${selected.status === 'closed' ? ' chat-readonly-closed' : ''}">${icon(observe || ownerBlocked ? 'lock' : noticeIcon, 17)}<span>${selected.status === 'closed' ? 'Atendimento encerrado. O histórico permanece disponível.' : observe ? 'Canal em observação. As mensagens recebidas ficam visíveis; o envio está desabilitado.' : ownerBlocked ? 'Esta conversa está sob controle de outro provedor. O envio está bloqueado.' : notice}</span>${mayClaim ? `<button type="button" class="btn btn-primary mobile-claim" data-action="claim" data-id="${esc(selected.id)}">Assumir atendimento</button>` : ''}${selected.status === 'closed' ? next
       ? `<button type="button" class="btn btn-primary" data-action="next-conversation" data-id="${esc(next.id)}">Próximo atendimento</button>`
       : '<button type="button" class="btn btn-secondary" data-page="inbox" data-inbox-tab="queued">Ver fila</button>' : ''}</div>`}
   </article>`;
@@ -319,6 +328,12 @@ export function renderOperationModal(name,state,id) {
       ], 'Criar atendimento');
   }
   if (!c) return '';
+  if (name === 'conversation-details') {
+    if (!getVisibleConversations(state).some(item => item.id === c.id)) return '';
+    const department = state.departments.find(item => item.id === c.departmentId)?.name ?? 'Sem departamento';
+    const owner = state.users.find(item => item.id === c.agentId)?.name ?? 'Aguardando atribuição';
+    return title('Dados do atendimento', esc(c.name)) + `<div class="dialog-body"><dl class="conversation-detail-list"><div><dt>Contato</dt><dd>${esc(c.phone || 'Não informado')}</dd></div><div><dt>Departamento</dt><dd>${esc(department)}</dd></div><div><dt>Responsável</dt><dd>${esc(owner)}</dd></div><div><dt>Situação</dt><dd>${esc(statuses[c.status] ?? '—')}</dd></div><div><dt>Recebido em</dt><dd>${fmtDate(c.createdAt)}</dd></div></dl></div><div class="dialog-foot"><button type="button" class="btn btn-secondary" data-action="close-modal">Fechar</button></div>`;
+  }
   if (name === 'close') {
     const categories = state.categories.filter(k => k.active);
     return title('Encerrar atendimento',`Registre o resultado da conversa com ${esc(c.name)}.`) +

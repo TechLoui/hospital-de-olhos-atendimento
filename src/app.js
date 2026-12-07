@@ -129,8 +129,9 @@ function loadState(value) {
   return seed;
 }
 function savedState() { try { return localStorage.getItem(key); } catch { return null; } }
-const view = { page:'dashboard', selected:null, tab:'all', query:'', department:'', reportDays:7, dashboardDays:7, menu:false };
+const view = { page:'dashboard', selected:null, tab:'all', query:'', department:'', reportDays:7, dashboardDays:7, menu:false, inboxFilters:false };
 let menuOpener;
+let inboxListScroll = 0;
 const adminFilters = new Map();
 const filterDisclosure = new Map();
 const leadDrafts = new Map();
@@ -145,6 +146,8 @@ const filtersFor = (page) => adminFilters.get(page) ?? {};
 function clearAdminSession() {
   view.menu = false;
   menuOpener = undefined;
+  view.inboxFilters = false;
+  inboxListScroll = 0;
   sectionNavigation.reset();
   document.documentElement.classList.remove('drawer-open');
   reconnectBusy = false;
@@ -184,12 +187,17 @@ function locationToView() {
 window.addEventListener('hashchange', () => {
   if (!state || state.mustChangePassword) return;
   const requested = location.hash;
+  const requestedState = history.state;
   const previous = '#' + view.page + (view.selected ? '/' + view.selected : '');
   history.replaceState(null, '', previous);
   requestLeave(() => {
     if (modal.open) modal.close();
-    history.replaceState(null, '', requested);
+    history.replaceState(requestedState, '', requested);
     locationToView(); render();
+    if (view.page === 'inbox') {
+      if (view.selected) focusConversation();
+      else if (compactNavigation.matches) focusInboxList();
+    }
   }, { modalOnly: requested.slice(1).split('/')[0] === view.page });
 });
 window.addEventListener('storage', e => {
@@ -212,6 +220,9 @@ window.addEventListener('storage', e => {
 
 function focusConversation() {
   root.querySelector('.conversation-head h2[tabindex="-1"]')?.focus({ preventScroll: true });
+}
+function focusInboxList() {
+  root.querySelector('#inbox-conversations-title')?.focus({ preventScroll: true });
 }
 
 function go(page,id,inboxTab,approved = false,inboxDepartment = '') {
@@ -303,9 +314,33 @@ function setMobileMenu(open, opener) {
     (active || root.querySelector(selector))?.focus({ preventScroll: true });
   }
   else {
-    (menuOpener?.isConnected ? menuOpener : root.querySelector(selector))?.focus({ preventScroll: true });
+    (menuOpener?.isConnected ? menuOpener : primaryMenuTrigger())?.focus({ preventScroll: true });
     menuOpener = undefined;
   }
+}
+
+function primaryMenuTrigger() {
+  return view.page === 'inbox' && compactNavigation.matches
+    ? root.querySelector('.inbox-menu-trigger') : root.querySelector('.mobile-menu');
+}
+
+function syncInboxFilters() {
+  const panel = root.querySelector('#inbox-department-panel');
+  if (!panel) return;
+  const open = !compactNavigation.matches || view.inboxFilters;
+  panel.hidden = !open;
+  root.querySelector('[data-action="inbox-filters"]')?.setAttribute('aria-expanded', String(open));
+  root.querySelector('#inbox-conversations-title')?.setAttribute('aria-level', compactNavigation.matches ? '1' : '2');
+}
+
+function fitComposer(field = root.querySelector('#message')) {
+  if (field?.tagName !== 'TEXTAREA') return;
+  const viewport = window.visualViewport;
+  const available = viewport && (!viewport.scale || viewport.scale === 1) ? viewport.height : window.innerHeight;
+  const limit = compactNavigation.matches && Number.isFinite(available) ? Math.min(132, Math.max(72, Math.floor(available * .24))) : 132;
+  field.style.height = 'auto';
+  field.style.height = `${Math.min(limit, Math.max(44, field.scrollHeight))}px`;
+  field.style.overflowY = field.scrollHeight > limit ? 'auto' : 'hidden';
 }
 
 function syncNavigation() {
@@ -321,7 +356,7 @@ function syncNavigation() {
   root.querySelector('.mobile-dock').inert = overlay;
   for (const button of root.querySelectorAll('[data-action="menu"]')) {
     button.setAttribute('aria-expanded', String(overlay));
-    if (button.classList.contains('mobile-menu')) button.setAttribute('aria-label', overlay ? 'Fechar menu' : 'Abrir menu');
+    if (button.matches('.mobile-menu,.inbox-menu-trigger')) button.setAttribute('aria-label', overlay ? 'Fechar menu' : 'Abrir menu');
   }
   const toggle = root.querySelector('[data-action="toggle-sidebar"]');
   toggle.setAttribute('aria-expanded', String(!sidebarCollapsed));
@@ -332,19 +367,24 @@ function updateViewportHeight() {
   const viewport = window.visualViewport;
   const height = viewport && (!viewport.scale || viewport.scale === 1) ? viewport.height : window.innerHeight;
   if (Number.isFinite(height) && height > 0) document.documentElement.style.setProperty('--app-viewport-height', `${Math.round(height)}px`);
+  const top = viewport && (!viewport.scale || viewport.scale === 1) ? viewport.offsetTop : 0;
+  document.documentElement.style.setProperty('--app-viewport-top', `${Math.max(0, Math.round(top || 0))}px`);
+  fitComposer();
 }
 window.addEventListener('resize', updateViewportHeight);
 window.visualViewport?.addEventListener('resize', updateViewportHeight);
+window.visualViewport?.addEventListener('scroll', updateViewportHeight);
 updateViewportHeight();
 drawerQuery.addEventListener('change', () => {
   const sidebarFocused = root.querySelector('#sidebar')?.contains(document.activeElement);
   view.menu = false; syncNavigation();
   if (drawerQuery.matches && sidebarFocused) {
-    const selector = compactNavigation.matches && root.querySelector('.is-conversation-open') ? '.inbox-back' : '.mobile-menu';
-    root.querySelector(selector)?.focus({ preventScroll: true });
+    const target = compactNavigation.matches && root.querySelector('.is-conversation-open') ? root.querySelector('.inbox-back') : primaryMenuTrigger();
+    target?.focus({ preventScroll: true });
   }
 });
 compactFilters.addEventListener('change', syncAdminFilterReset);
+compactNavigation.addEventListener('change', syncInboxFilters);
 document.addEventListener('keydown', event => {
   if (event.key !== 'Tab' || !drawerQuery.matches || !view.menu || modal.open || discardDialog.open) return;
   const sidebar = root.querySelector('#sidebar');
@@ -367,6 +407,13 @@ document.addEventListener('keydown', event => {
   if (view.menu) {
     event.preventDefault();
     setMobileMenu(false);
+  } else if (root.querySelector('.conversation-overflow[open]')) {
+    event.preventDefault();
+    const menu = root.querySelector('.conversation-overflow[open]');
+    menu.open = false; menu.querySelector('summary')?.focus();
+  } else if (view.inboxFilters && event.target.closest?.('#inbox-department-panel')) {
+    event.preventDefault(); view.inboxFilters = false; syncInboxFilters();
+    root.querySelector('[data-action="inbox-filters"]')?.focus();
   } else if (event.target.dataset?.adminFilter === 'query' && event.target.value) {
     event.preventDefault();
     event.target.value = '';
@@ -529,6 +576,11 @@ function render(preserveSearch = false) {
   }
   const actor = currentUser(state);
   const sidebarScroll = root.querySelector('.side-nav')?.scrollTop ?? 0;
+  const listScope = JSON.stringify([actor.id, view.tab, view.query, view.department]);
+  if (view.page === 'inbox') {
+    if (root.dataset.inboxListScope !== listScope) inboxListScroll = 0;
+    else if (!(compactNavigation.matches && root.querySelector('.is-conversation-open'))) inboxListScroll = root.querySelector('.conversation-list')?.scrollTop ?? inboxListScroll;
+  }
   const editScope = `${editGeneration}:${actor.id}:${actor.role}:${JSON.stringify(actor.departmentIds)}`;
   const preservedForms = root.dataset.editScope === editScope && root.dataset.section === view.page
     ? Array.from(root.querySelectorAll('form[data-edited]')) : [];
@@ -572,6 +624,11 @@ function render(preserveSearch = false) {
     ${mobileDock(queued)}
   </div>`;
   root.querySelector('.side-nav').scrollTop = sidebarScroll;
+  if (view.page === 'inbox') {
+    root.dataset.inboxListScope = listScope;
+    const list = root.querySelector('.conversation-list');
+    if (list) list.scrollTop = inboxListScroll;
+  }
   for (const form of preservedForms) {
     const next = Array.from(root.querySelectorAll('form[data-form]')).find(candidate => candidate.dataset.form === form.dataset.form
       && (candidate.elements.id?.value ?? '') === (form.elements.id?.value ?? ''));
@@ -581,12 +638,14 @@ function render(preserveSearch = false) {
   watchForms(root);
   sectionNavigation.mount(root, view.page);
   syncNavigation();
+  syncInboxFilters();
   const chat = document.querySelector('#chat-history');
   if (chat) chat.scrollTop = chat.scrollHeight;
   const composer = root.querySelector('#message');
   if (composer) {
     const id = composer.form.elements.id.value;
     composer.value = replyDrafts.get(id);
+    fitComposer(composer);
     if (replyDrafts.isSending(id)) setReplyBusy(composer.form, true);
   }
   if (preserveSearch) {
@@ -596,7 +655,7 @@ function render(preserveSearch = false) {
   }
   restoreLeadDrafts(root);
   restoreAdminFilterFocus(filterFocus);
-  if (retainControl) root.querySelector(`[data-action="${controlAction}"]`)?.focus({ preventScroll: true });
+  if (retainControl) root.querySelector(`[data-action="${controlAction === 'inbox-department' && compactNavigation.matches && !view.inboxFilters ? 'inbox-filters' : controlAction}"]`)?.focus({ preventScroll: true });
   syncAdminFilterReset();
   const metaButton = root.querySelector('[data-action="meta-connect"]');
   if (metaButton && Date.parse(preparedMetaConnection?.expiresAt) > Date.now()) metaButton.textContent = 'Continuar na Meta';
@@ -1197,23 +1256,35 @@ document.addEventListener('click', async e => {
         break;
       }
       case 'menu': setMobileMenu(!view.menu, target); break;
-      case 'modal': openModal(modalName,id); break;
+      case 'modal':
+        if (target.closest('.conversation-overflow')) target.closest('.conversation-overflow').open = false;
+        openModal(modalName,id); break;
+      case 'inbox-filters':
+        view.inboxFilters = !view.inboxFilters; syncInboxFilters();
+        if (view.inboxFilters) root.querySelector('[data-action="inbox-department"]')?.focus({ preventScroll: true });
+        break;
       case 'close-modal': requestLeave(() => modal.close(), { modalOnly: true }); break;
       case 'next-conversation': go('inbox', id); break;
       case 'conversation':
         requestLeave(() => {
           if (modal.open) modal.close();
           if (view.page !== 'inbox') go('inbox',id,undefined,true);
-          else { view.selected = id; history.replaceState(null,'','#inbox/' + id); render(); focusConversation(); }
+          else {
+            const push = compactNavigation.matches && view.selected !== id;
+            view.selected = id;
+            if (push) history.pushState({ inboxMobileChat: true }, '', '#inbox/' + id);
+            else history.replaceState(null, '', '#inbox/' + id);
+            render(); focusConversation();
+          }
         }, { modalOnly: view.page === 'inbox' });
         break;
       case 'inbox-back':
+        if (compactNavigation.matches && history.state?.inboxMobileChat) { history.back(); break; }
         view.selected = null;
         history.replaceState(null,'','#inbox');
         render();
         if (compactNavigation.matches) {
-          const heading = root.querySelector('#inbox-conversations-title');
-          if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
+          focusInboxList();
         } else root.querySelector('[data-action="inbox-search"]')?.focus({ preventScroll: true });
         break;
       case 'inbox-tab': view.tab = id; view.selected = null; history.replaceState(null,'','#inbox'); render(); break;
@@ -1313,7 +1384,7 @@ root.addEventListener('change', e => {
   if (e.target.dataset.adminFilter) { updateAdminFilter(e.target); return; }
   const {action} = e.target.dataset;
   markFormEdited(e.target);
-  if (action === 'inbox-department') { view.department = e.target.value; view.selected = null; history.replaceState(null,'','#inbox'); render(); }
+  if (action === 'inbox-department') { view.department = e.target.value; view.selected = null; if (compactNavigation.matches) view.inboxFilters = false; history.replaceState(null,'','#inbox'); render(); }
   if (action === 'dashboard-range') { view.dashboardDays = Number(e.target.value); render(); }
   if (action === 'report-range') { view.reportDays = Number(e.target.value); render(); }
 });
@@ -1337,8 +1408,13 @@ root.addEventListener('input', e => {
     return;
   }
   markFormEdited(e.target);
-  if (e.target.id === 'message') replyDrafts.set(e.target.form.elements.id.value, e.target.value);
+  if (e.target.id === 'message') { replyDrafts.set(e.target.form.elements.id.value, e.target.value); fitComposer(e.target); }
   if (e.target.dataset.action === 'inbox-search' && !e.isComposing) { view.query = e.target.value; view.selected = null; render(true); }
+});
+root.addEventListener('keydown', event => {
+  if (event.target.id !== 'message' || event.key !== 'Enter' || event.shiftKey || event.isComposing || compactNavigation.matches) return;
+  event.preventDefault();
+  if (!event.target.form.dataset.busy) event.target.form.requestSubmit();
 });
 root.addEventListener('compositionend', e => {
   if (e.target.dataset.adminFilter === 'query') updateAdminFilter(e.target);
