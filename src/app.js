@@ -41,6 +41,11 @@ const isProduction = () => runtime === 'production';
 const themeKey = 'ho-atendimento-theme';
 const systemTheme = matchMedia('(prefers-color-scheme: dark)');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const drawerQuery = matchMedia('(max-width: 960px)');
+const compactFilters = matchMedia('(max-width: 700px)');
+const sidebarKey = 'ho-sidebar-collapsed';
+let sidebarCollapsed = false;
+try { sidebarCollapsed = localStorage.getItem(sidebarKey) === 'true'; } catch {}
 const themeOptions = ['system', 'light', 'dark'];
 const themeLabel = { system: 'Automático', light: 'Claro', dark: 'Escuro' };
 const themeGlyph = {
@@ -124,6 +129,7 @@ function loadState(value) {
 function savedState() { try { return localStorage.getItem(key); } catch { return null; } }
 const view = { page:'dashboard', selected:null, tab:'all', query:'', department:'', reportDays:7, dashboardDays:7, menu:false };
 const adminFilters = new Map();
+const filterDisclosure = new Map();
 const leadDrafts = new Map();
 const adminFilterNames = {
   team: ['query', 'role', 'status', 'department'],
@@ -134,12 +140,15 @@ const adminFilterNames = {
 const filtersFor = (page) => adminFilters.get(page) ?? {};
 
 function clearAdminSession() {
+  view.menu = false;
+  document.documentElement.classList.remove('drawer-open');
   reconnectBusy = false;
   ++editGeneration;
   leaveRequest = undefined;
   lastEditorFocus = undefined;
   if (discardDialog.open) discardDialog.close();
   adminFilters.clear();
+  filterDisclosure.clear();
   leadDrafts.clear();
   preparedMetaConnection = undefined;
   pageMotion.reset();
@@ -177,6 +186,7 @@ window.addEventListener('hashchange', () => {
   }, { modalOnly: requested.slice(1).split('/')[0] === view.page });
 });
 window.addEventListener('storage', e => {
+  if (e.key === sidebarKey) { sidebarCollapsed = e.newValue === 'true'; syncNavigation(); }
   if (e.key === themeKey) {
     themePreference = themeOptions.includes(e.newValue) ? e.newValue : 'system';
     applyTheme();
@@ -282,6 +292,59 @@ function setMobileMenu(open) {
   (active || root.querySelector(selector))?.focus();
 }
 
+function syncNavigation() {
+  const shell = root.querySelector('.lente-shell');
+  if (!shell) return;
+  const overlay = drawerQuery.matches && view.menu;
+  shell.classList.toggle('menu-open', overlay);
+  shell.classList.toggle('sidebar-collapsed', sidebarCollapsed);
+  shell.classList.toggle('is-conversation-open', Boolean(root.querySelector('.inbox-mobile-open')));
+  document.documentElement.classList.toggle('drawer-open', overlay);
+  root.querySelector('#sidebar').inert = drawerQuery.matches && !overlay;
+  root.querySelector('.main-shell').inert = overlay;
+  root.querySelector('.mobile-dock').inert = overlay;
+  for (const button of root.querySelectorAll('[data-action="menu"]')) {
+    button.setAttribute('aria-expanded', String(overlay));
+    if (button.classList.contains('mobile-menu')) button.setAttribute('aria-label', overlay ? 'Fechar menu' : 'Abrir menu');
+  }
+  const toggle = root.querySelector('[data-action="toggle-sidebar"]');
+  toggle.setAttribute('aria-expanded', String(!sidebarCollapsed));
+  toggle.setAttribute('aria-label', sidebarCollapsed ? 'Expandir menu lateral' : 'Recolher menu lateral');
+}
+
+function updateViewportHeight() {
+  const viewport = window.visualViewport;
+  const height = viewport && (!viewport.scale || viewport.scale === 1) ? viewport.height : window.innerHeight;
+  if (Number.isFinite(height) && height > 0) document.documentElement.style.setProperty('--app-viewport-height', `${Math.round(height)}px`);
+}
+window.addEventListener('resize', updateViewportHeight);
+window.visualViewport?.addEventListener('resize', updateViewportHeight);
+updateViewportHeight();
+drawerQuery.addEventListener('change', () => {
+  const sidebarFocused = root.querySelector('#sidebar')?.contains(document.activeElement);
+  view.menu = false; syncNavigation();
+  if (drawerQuery.matches && sidebarFocused) {
+    const selector = window.innerWidth <= 760 && root.querySelector('.is-conversation-open') ? '.inbox-back' : '.mobile-menu';
+    root.querySelector(selector)?.focus({ preventScroll: true });
+  }
+});
+compactFilters.addEventListener('change', syncAdminFilterReset);
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Tab' || !drawerQuery.matches || !view.menu || modal.open || discardDialog.open) return;
+  const sidebar = root.querySelector('#sidebar');
+  const controls = Array.from(sidebar.querySelectorAll('button:not([disabled]),a[href]'));
+  const first = controls[0], last = controls.at(-1);
+  if (!first) return;
+  if (!sidebar.contains(document.activeElement) || (event.shiftKey && document.activeElement === first)) { event.preventDefault(); (event.shiftKey ? last : first).focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+});
+
+function mobileDock(queued) {
+  const leadAccess = can(state, 'viewLeads');
+  const item = (page, label, glyph) => `<button type="button" data-page="${page}"${view.page === page ? ' aria-current="page"' : ''}>${icon(glyph, 21)}<span>${label}</span></button>`;
+  return `<nav class="mobile-dock" aria-label="Atalhos principais">${item('dashboard','Início','dashboard')}<button type="button" data-page="inbox" aria-label="Conversas${queued ? `, ${queued} na fila` : ''}"${view.page === 'inbox' ? ' aria-current="page"' : ''}>${icon('inbox', 21)}<span>Conversas</span>${queued ? `<small aria-hidden="true">${queued > 99 ? '99+' : queued}</small>` : ''}</button>${leadAccess ? item('leads','Leads','funnel') : `<button type="button" data-action="modal" data-modal="profile">${icon('user',21)}<span>Conta</span></button>`}<button type="button" data-action="menu" aria-controls="sidebar" aria-expanded="${view.menu}">${icon('menu',21)}<span>Menu</span></button></nav>`;
+}
+
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || event.isComposing || modal.open || discardDialog.open) return;
   if (view.menu) {
@@ -301,17 +364,18 @@ function sidebar(actor,queued) {
     ? `<small data-presence="${esc(actor.status)}"><i aria-hidden="true"></i>${esc(presenceText[actor.status] ?? 'Offline')}</small>`
     : `<small>${roleText[actor.role]}</small>`;
   return `<aside class="sidebar" id="sidebar" aria-label="Menu principal">
+    <button type="button" class="sidebar-close icon-button" data-action="menu" aria-label="Fechar menu" aria-controls="sidebar" aria-expanded="${view.menu}">${icon('x', 21)}</button>
     <button class="brand" data-page="dashboard" aria-label="Hospital de Olhos de Rio Verde: visão geral">
       <span class="brand-icon"><img src="/brand/mark-3d.svg" width="37" height="37" alt=""></span>
       <span><strong>Hospital de Olhos</strong><small>Rio Verde</small></span>
     </button>
     <nav class="side-nav" aria-label="Seções do painel">${groups.map(([label,items]) => {
       const menu = items.filter(item => !item[3] || can(state,item[3]));
-      return menu.length ? `<div class="nav-group"><p>${label}</p>${menu.map(([id,name,symbol]) => `<button class="nav-item ${view.page === id ? 'is-active' : ''}" data-page="${id}" ${view.page === id ? 'aria-current="page"' : ''}>${icon(symbol,18)}<span>${name}</span>${id === 'inbox' && queued ? `<small>${queued}</small>` : ''}</button>`).join('')}</div>` : '';
+      return menu.length ? `<div class="nav-group"><p>${label}</p>${menu.map(([id,name,symbol]) => `<button class="nav-item ${view.page === id ? 'is-active' : ''}" data-page="${id}" aria-label="${name}" title="${name}" ${view.page === id ? 'aria-current="page"' : ''}>${icon(symbol,18)}<span>${name}</span>${id === 'inbox' && queued ? `<small>${queued}</small>` : ''}</button>`).join('')}</div>` : '';
     }).join('')}</nav>
     <div class="sidebar-foot">
-      ${can(state,'manageSettings') ? `<button class="channel-card" data-page="whatsapp"><span class="channel-icon">${icon('whatsapp',19)}</span><span><strong>WhatsApp Business</strong><small class="${state.whatsapp?.connected ? 'channel-connected' : ''}"><i></i> ${channelStatus}</small></span>${icon('chevron',14)}</button>` : ''}
-      <button class="side-profile" data-action="modal" data-modal="profile">${avatar(actor.name,35,actor.avatarUrl)}<span><strong>${esc(actor.name)}</strong>${profileLabel}</span>${icon('chevron-down',15)}</button>
+      ${can(state,'manageSettings') ? `<button class="channel-card" data-page="whatsapp" aria-label="WhatsApp Business: ${channelStatus}" title="WhatsApp Business: ${channelStatus}"><span class="channel-icon">${icon('whatsapp',19)}</span><span><strong>WhatsApp Business</strong><small class="${state.whatsapp?.connected ? 'channel-connected' : ''}"><i></i> ${channelStatus}</small></span>${icon('chevron',14)}</button>` : ''}
+      <button class="side-profile" data-action="modal" data-modal="profile" aria-label="Minha conta: ${esc(actor.name)}" title="Minha conta">${avatar(actor.name,35,actor.avatarUrl)}<span><strong>${esc(actor.name)}</strong>${profileLabel}</span>${icon('chevron-down',15)}</button>
     </div>
   </aside>`;
 }
@@ -341,6 +405,19 @@ function renderAdminPage() {
 function syncAdminFilterReset() {
   const reset = root.querySelector('.admin-filter-toolbar [data-action="reset-admin-filters"]');
   if (reset) reset.disabled = !Object.values(filtersFor(view.page)).some(Boolean);
+  const toolbar = root.querySelector('.admin-filter-toolbar');
+  if (!toolbar) return;
+  const count = Object.entries(filtersFor(view.page)).filter(([name,value]) => name !== 'query' && value).length;
+  const open = !compactFilters.matches || (filterDisclosure.get(view.page) ?? count > 0);
+  toolbar.dataset.filtersOpen = String(open);
+  const advanced = toolbar.querySelector('[data-advanced-filters]');
+  advanced.id = `advanced-filters-${view.page}`;
+  const toggle = toolbar.querySelector('[data-action="toggle-admin-filters"]');
+  toggle.setAttribute('aria-controls', advanced.id);
+  toggle.setAttribute('aria-expanded', String(open));
+  if (!open && advanced.contains(document.activeElement)) toggle.focus({ preventScroll: true });
+  const badge = toggle.querySelector('[data-filter-active-count]');
+  badge.textContent = String(count); badge.hidden = !count;
 }
 
 function adminFilterFocus() {
@@ -445,12 +522,12 @@ function render(preserveSearch = false) {
     : view.page === 'inbox' ? renderInbox(inboxState(),view) : renderAdminPage();
   root.classList.toggle('is-page-entering', pageMotion.shouldEnter(view.page, reducedMotion.matches));
   root.dataset.section = view.page;
-  root.innerHTML = `<div class="app-shell lente-shell ${view.menu ? 'menu-open' : ''}">
+  root.innerHTML = `<div class="app-shell lente-shell ${view.menu ? 'menu-open' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}">
     ${sidebar(actor,queued)}
     <button class="nav-scrim" data-action="menu" aria-hidden="true" tabindex="-1"></button>
     <div class="main-shell">
       <header class="topbar">
-        <div class="breadcrumb"><button class="icon-button mobile-menu" aria-label="${view.menu ? 'Fechar menu' : 'Abrir menu'}" aria-controls="sidebar" aria-expanded="${view.menu}" data-action="menu">${icon('menu',21)}</button>
+        <div class="breadcrumb"><button class="icon-button desktop-menu-toggle" type="button" data-action="toggle-sidebar" aria-controls="sidebar" aria-expanded="${!sidebarCollapsed}" aria-label="Recolher menu lateral">${icon('menu',21)}</button><button class="icon-button mobile-menu" aria-label="${view.menu ? 'Fechar menu' : 'Abrir menu'}" aria-controls="sidebar" aria-expanded="${view.menu}" data-action="menu">${icon('menu',21)}</button>
           <span class="crumb-home">Central de atendimento</span>${icon('chevron',13)}<strong>${esc(activePage()?.[1] ?? 'Visão geral')}</strong>
         </div>
         <div class="top-actions">
@@ -466,6 +543,7 @@ function render(preserveSearch = false) {
       <main id="main" tabindex="-1" class="main-content">${page}</main>
       <footer class="workspace-footer"><span class="workspace-signature">Hospital de Olhos de Rio Verde</span><span class="workspace-timezone">${icon('clock', 14)} Horário de Brasília</span></footer>
     </div>
+    ${mobileDock(queued)}
   </div>`;
   for (const form of preservedForms) {
     const next = Array.from(root.querySelectorAll('form[data-form]')).find(candidate => candidate.dataset.form === form.dataset.form
@@ -474,6 +552,7 @@ function render(preserveSearch = false) {
   }
   root.dataset.editScope = editScope;
   watchForms(root);
+  syncNavigation();
   const chat = document.querySelector('#chat-history');
   if (chat) chat.scrollTop = chat.scrollHeight;
   const composer = root.querySelector('#message');
@@ -1039,6 +1118,15 @@ document.addEventListener('click', async e => {
   try {
     if (page) { go(page, undefined, target.dataset.inboxTab); return; }
     switch (action) {
+      case 'toggle-sidebar':
+        sidebarCollapsed = !sidebarCollapsed;
+        try { localStorage.setItem(sidebarKey, String(sidebarCollapsed)); } catch {}
+        syncNavigation();
+        break;
+      case 'toggle-admin-filters':
+        filterDisclosure.set(view.page, target.getAttribute('aria-expanded') !== 'true');
+        syncAdminFilterReset();
+        break;
       case 'refresh-connection': {
         if (!isProduction() || reconnectBusy) break;
         reconnectBusy = true; target.disabled = true;
@@ -1082,7 +1170,10 @@ document.addEventListener('click', async e => {
         view.selected = null;
         history.replaceState(null,'','#inbox');
         render();
-        root.querySelector('[data-action="inbox-search"]')?.focus({ preventScroll: true });
+        if (window.innerWidth <= 760) {
+          const heading = root.querySelector('#inbox-conversations-title');
+          if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
+        } else root.querySelector('[data-action="inbox-search"]')?.focus({ preventScroll: true });
         break;
       case 'inbox-tab': view.tab = id; view.selected = null; history.replaceState(null,'','#inbox'); render(); break;
       case 'claim':

@@ -109,7 +109,7 @@ function filterDepartments(state, selected) {
 
 function filterToolbar(controls, status) {
   return `<div class="admin-filter-toolbar" role="group" aria-label="Filtros">
-    <div class="admin-filter-controls">${controls}</div>
+    <div class="admin-filter-controls">${controls[0]}<button type="button" class="admin-filter-toggle" data-action="toggle-admin-filters" aria-expanded="false">${icon('sliders', 17)}<span>Filtros</span><small data-filter-active-count hidden></small></button><div class="admin-advanced-filters" data-advanced-filters style="--filter-count:${controls.length - 1}">${controls.slice(1).join('')}</div></div>
     <div class="admin-filter-meta">
       <p data-admin-filter-status role="status">${esc(status)}</p>
       <button type="button" class="admin-filter-reset" data-action="reset-admin-filters">Limpar filtros</button>
@@ -190,10 +190,10 @@ function team(state, { filters }) {
     ];
   });
   const count = resultCount(filtered.length, state.users.length, 'pessoa', 'pessoas');
-  const controls = filterSearch('Buscar pessoa', 'Nome ou e-mail', filters.query)
-    + filterSelect('role', 'Perfil', [['', 'Perfis'], ...roleOptions], filters.role)
-    + filterDepartments(state, filters.department)
-    + filterSelect('status', 'Presença', [['', 'Presença'], ...presenceOptions, ['suspended', 'Acesso suspenso']], filters.status);
+  const controls = [filterSearch('Buscar pessoa', 'Nome ou e-mail', filters.query),
+    filterSelect('role', 'Perfil', [['', 'Perfis'], ...roleOptions], filters.role),
+    filterDepartments(state, filters.department),
+    filterSelect('status', 'Presença', [['', 'Presença'], ...presenceOptions, ['suspended', 'Acesso suspenso']], filters.status)];
   const contents = rows.length ? table(['Nome', 'Perfil', 'Departamentos', 'Presença', 'Capacidade', 'Ações'], rows)
     : state.users.length ? filteredEmpty('users', 'Nenhuma pessoa encontrada')
       : emptyState('users', 'Nenhuma pessoa cadastrada', 'Cadastre a primeira pessoa para configurar seu acesso.',
@@ -266,8 +266,8 @@ function departments(state, { filters }) {
     </li>`;
   });
   const count = resultCount(filtered.length, state.departments.length, 'departamento', 'departamentos');
-  const controls = filterSearch('Buscar departamento', 'Nome ou descrição', filters.query)
-    + filterSelect('status', 'Status', [['', 'Todos os status'], ['active', 'Ativos'], ['inactive', 'Inativos']], filters.status);
+  const controls = [filterSearch('Buscar departamento', 'Nome ou descrição', filters.query),
+    filterSelect('status', 'Status', [['', 'Todos os status'], ['active', 'Ativos'], ['inactive', 'Inativos']], filters.status)];
   const contents = cards.length ? `<ul class="admin-department-list">${cards.join('')}</ul>`
     : `${state.departments.length ? filteredEmpty('building', 'Nenhum departamento encontrado')
       : emptyState('building', 'Nenhum departamento cadastrado', 'Crie um departamento para organizar sua primeira fila.',
@@ -371,9 +371,9 @@ function leads(state, { filters }) {
     ];
   });
   const count = resultCount(filtered.length, visible.length, 'lead', 'leads');
-  const controls = filterSearch('Buscar lead', 'Contato, assunto ou destino', filters.query)
-    + filterSelect('status', 'Etapa', [['', 'Todas as etapas'], ...leadOptions], filters.status)
-    + filterDepartments(state, filters.department);
+  const controls = [filterSearch('Buscar lead', 'Contato, assunto ou destino', filters.query),
+    filterSelect('status', 'Etapa', [['', 'Todas as etapas'], ...leadOptions], filters.status),
+    filterDepartments(state, filters.department)];
   const contents = rows.length ? table(['Contato e motivo', 'Assunto', 'Destino', 'Recebido em', 'Etapa'], rows)
     : visible.length ? filteredEmpty('leads', 'Nenhum lead encontrado')
       : emptyState('leads', 'Nenhum lead encaminhado', 'Os contatos aparecerão aqui quando um atendimento for encerrado com um motivo que gera lead.');
@@ -519,8 +519,8 @@ function audit(state, { filters }) {
     </li>`).join('')}</ol>
   </section>`).join('');
   const count = resultCount(events.length, state.audit.length, 'evento', 'eventos');
-  const controls = filterSearch('Buscar evento', 'Ação ou responsável', filters.query)
-    + filterSelect('period', 'Período', [['', 'Todo o histórico'], ['7', 'Últimos 7 dias'], ['30', 'Últimos 30 dias'], ['90', 'Últimos 90 dias']], filters.period);
+  const controls = [filterSearch('Buscar evento', 'Ação ou responsável', filters.query),
+    filterSelect('period', 'Período', [['', 'Todo o histórico'], ['7', 'Últimos 7 dias'], ['30', 'Últimos 30 dias'], ['90', 'Últimos 90 dias']], filters.period)];
   const contents = groups ? `<div class="admin-audit-timeline">${groups}</div>`
     : state.audit.length ? filteredEmpty('audit', 'Nenhum evento encontrado')
       : emptyState('audit', 'Nenhum evento registrado', 'O histórico será preenchido conforme a equipe usa a central.');
