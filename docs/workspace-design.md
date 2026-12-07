@@ -20,6 +20,22 @@ O refinamento preserva a logo, as imagens e a paleta azul com taupe. `src/worksp
 - Os acessos rápidos da visão geral têm uma organização mais clara. A área sem conversa selecionada explica como começar, sem preencher a central com conteúdo fictício.
 - Os novos componentes se adaptam à largura disponível, mantêm navegação por teclado e usam as mesmas cores semânticas nos temas claro e escuro.
 
+## Perfis e organização da navegação
+
+São três perfis no mesmo aplicativo, com acesso conferido pelas permissões existentes:
+
+| Perfil | Abas | Abrangência |
+| --- | --- | --- |
+| Administrador | 13 | Visão geral, Caixa de entrada, Leads, Relatórios, Equipe, Permissões, Departamentos, Pré-atendimento, Encerramentos, Automação, WhatsApp, Preferências e Auditoria. |
+| Supervisor | 4 | Visão geral, Caixa de entrada, Leads e Relatórios, limitados aos departamentos atribuídos. |
+| Atendente | 2 | Visão geral e Caixa de entrada; conversas próprias e fila dos seus departamentos. |
+
+Minha conta e notificações são janelas auxiliares, não abas adicionais. O refinamento não amplia permissões.
+
+O menu lateral do administrador separa Atendimento, Equipe, Jornada do contato e Sistema. Grupos sem itens autorizados ficam ausentes nos outros perfis. O cabeçalho indica o grupo e a aba atual; no desktop também mostra o nome e o perfil da conta.
+
+Abas extensas, como Automação, Relatórios, WhatsApp, Pré-atendimento e Preferências, têm uma faixa horizontal de atalhos para suas seções. A navegação rola até o painel e posiciona o foco no título, preservando os formulários.
+
 ## Celular e tablet
 
 - Abaixo de 960 pixels, o menu fica em uma gaveta. O fundo fica inerte enquanto ela está aberta; Tab permanece no menu e Escape fecha a gaveta com retorno do foco.
@@ -29,6 +45,9 @@ O refinamento preserva a logo, as imagens e a paleta azul com taupe. `src/worksp
 - A altura acompanha `visualViewport` quando disponível para adaptar a área ao teclado. Rascunho e foco não são recriados durante esse ajuste. Zoom por pinça não força esse redimensionamento.
 - Botões e ações recorrentes usam áreas de toque de pelo menos 44 pixels. As tabelas administrativas usam os cartões responsivos existentes, com melhor separação e leitura.
 - Busca permanece visível. Filtros secundários podem ser abertos por um botão com contagem de filtros ativos, sem recriar o campo de busca.
+- Abrir a gaveta não recria a página nem os formulários. Ao fechá-la, o foco retorna ao acionador usado no cabeçalho ou na barra inferior.
+- A barra inferior indica quando a aba atual está no menu completo. Em celular na horizontal, com ponteiro de toque e tela baixa de até 960 pixels, os atalhos inferiores usam uma faixa compacta. A conversa aberta continua priorizando histórico e composição.
+- O seletor de tema está disponível na gaveta; o cabeçalho estreito prioriza a aba atual, notificações e conta. O estado da conexão permanece acessível ao leitor de tela.
 
 ## Formulários e acessibilidade
 
@@ -41,5 +60,7 @@ Os ajustes preservam temas claro e escuro, foco visível, preferência por movim
 O CSS foi analisado por Lightning CSS sem avisos. A interação foi exercitada em DOM simulado com alterações de consultas de mídia e altura visual: gaveta, isolamento do fundo, foco, Escape, menu recolhível, filtros, redimensionamento com teclado e permissões da barra inferior.
 
 A revisão dos diretórios também validou em DOM simulado as contagens de ocupação, o atalho de departamento, a sincronização das etapas dos leads e a preservação de rascunhos durante a filtragem. A suíte Node passou em 142 testes, com um cenário de emuladores Firebase não executado nesta mudança de frontend.
+
+A revisão dos perfis percorreu as 13 rotas administrativas, conferiu as quatro rotas de supervisão e as duas de atendimento, rejeitou uma rota restrita e exercitou atalhos internos, preservação dos campos ao abrir o menu, foco de retorno e o modo horizontal. São contas locais fictícias; não foram criadas contas reais nem enviadas mensagens.
 
 Essas verificações não confirmam pixels, ausência de recortes ou aparência em dispositivos reais. O controle do navegador desta conversa continua indisponível, portanto a conferência visual permanece pendente.

@@ -13,6 +13,7 @@ import { createReplyDrafts } from './reply-drafts.js';
 import { processFormIssue } from './processes.js';
 import { createFormEdits, tracksEdits } from './form-edits.js';
 import { collectNotifications } from './notifications.js';
+import { createSectionNavigation } from './section-navigation.js';
 
 const root = document.querySelector('#app');
 const modal = document.querySelector('#modal');
@@ -43,6 +44,8 @@ const systemTheme = matchMedia('(prefers-color-scheme: dark)');
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const drawerQuery = matchMedia('(max-width: 960px)');
 const compactFilters = matchMedia('(max-width: 700px)');
+const compactNavigation = matchMedia('(max-width: 760px), (max-width: 960px) and (pointer: coarse) and (max-height: 600px)');
+const sectionNavigation = createSectionNavigation({ reducedMotion: () => reducedMotion.matches });
 const sidebarKey = 'ho-sidebar-collapsed';
 let sidebarCollapsed = false;
 try { sidebarCollapsed = localStorage.getItem(sidebarKey) === 'true'; } catch {}
@@ -68,10 +71,9 @@ function applyTheme() {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.documentElement.dataset.themePreference = themePreference;
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#172129' : '#f4f4f0');
-  const trigger = root.querySelector('.theme-toggle');
-  if (trigger) {
+  for (const trigger of root.querySelectorAll('.theme-toggle')) {
     const label = `Tema atual: ${themeLabel[themePreference]}. Alterar tema`;
-    trigger.innerHTML = themeButtonContent();
+    trigger.innerHTML = themeButtonContent() + (trigger.classList.contains('sidebar-theme') ? `<span>Tema ${themeLabel[themePreference].toLocaleLowerCase('pt-BR')}</span>` : '');
     trigger.title = label;
     trigger.setAttribute('aria-label', label);
   }
@@ -128,6 +130,7 @@ function loadState(value) {
 }
 function savedState() { try { return localStorage.getItem(key); } catch { return null; } }
 const view = { page:'dashboard', selected:null, tab:'all', query:'', department:'', reportDays:7, dashboardDays:7, menu:false };
+let menuOpener;
 const adminFilters = new Map();
 const filterDisclosure = new Map();
 const leadDrafts = new Map();
@@ -141,6 +144,8 @@ const filtersFor = (page) => adminFilters.get(page) ?? {};
 
 function clearAdminSession() {
   view.menu = false;
+  menuOpener = undefined;
+  sectionNavigation.reset();
   document.documentElement.classList.remove('drawer-open');
   reconnectBusy = false;
   ++editGeneration;
@@ -157,12 +162,14 @@ function clearAdminSession() {
 }
 const groups = [
   ['Atendimento', [['dashboard','Visão geral','dashboard'],['inbox','Caixa de entrada','inbox-tray'],['leads','Leads','funnel','viewLeads'],['reports','Relatórios','pie-chart','viewReports']]],
-  ['Administração', [['team','Equipe e usuários','users','manageUsers'],['roles','Perfis e permissões','shield','manageUsers'],['departments','Departamentos','building','manageDepartments'],['flow','Pré-atendimento','flow','manageFlow'],['categories','Motivos de encerramento','list-checks','manageCategories']]],
-  ['Configurações', [['automation','Automação e IA','sparkles','manageSettings'],['whatsapp','WhatsApp Business','whatsapp','manageSettings'],['settings','Preferências','sliders','manageSettings'],['audit','Auditoria','timeline','viewAudit']]]
+  ['Equipe', [['team','Equipe e usuários','users','manageUsers'],['roles','Permissões','shield','manageUsers'],['departments','Departamentos','building','manageDepartments']]],
+  ['Jornada do contato', [['flow','Pré-atendimento','flow','manageFlow'],['categories','Encerramentos','list-checks','manageCategories']]],
+  ['Sistema', [['automation','Automação e IA','sparkles','manageSettings'],['whatsapp','WhatsApp Business','whatsapp','manageSettings'],['settings','Preferências','sliders','manageSettings'],['audit','Auditoria','timeline','viewAudit']]]
 ];
 const roleText = {admin:'Administração',supervisor:'Supervisão',agent:'Atendimento'};
 const presenceText = {available:'Disponível',away:'Em pausa',offline:'Offline'};
 const activePage = () => groups.flatMap(([,items]) => items).find(([key]) => key === view.page);
+const activeGroup = () => groups.find(([,items]) => items.some(([key]) => key === view.page))?.[0] ?? 'Atendimento';
 function allowed(page) {
   const item = groups.flatMap(([,items]) => items).find(([key]) => key === page);
   return !!item && (!item[3] || can(state,item[3]));
@@ -211,7 +218,6 @@ function go(page,id,inboxTab,approved = false,inboxDepartment = '') {
   if (!allowed(page)) return;
   if (!approved) return requestLeave(() => go(page,id,inboxTab,true,inboxDepartment), { modalOnly: page === view.page });
   if (modal.open) modal.close();
-  const fromMenu = view.menu;
   const changingPage = page !== view.page;
   if (changingPage || id) { view.tab = 'all'; view.query = ''; view.department = ''; }
   view.page = page;
@@ -221,8 +227,9 @@ function go(page,id,inboxTab,approved = false,inboxDepartment = '') {
   view.menu = false;
   history.replaceState(null,'','#' + page + (id ? '/' + id : ''));
   render();
+  if (!drawerQuery.matches) root.querySelector('#sidebar [aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   if (page === 'inbox' && id) focusConversation();
-  else if (fromMenu) root.querySelector('#main')?.focus({ preventScroll: true });
+  else root.querySelector('#main')?.focus({ preventScroll: true });
   if (changingPage || page !== 'inbox') window.scrollTo({top:0});
 }
 
@@ -285,12 +292,20 @@ window.addEventListener('beforeunload', event => {
   }
 });
 
-function setMobileMenu(open) {
+function setMobileMenu(open, opener) {
+  if (open) menuOpener = opener || document.activeElement;
   view.menu = open;
-  render();
+  syncNavigation();
   const selector = open ? '#sidebar [aria-current="page"], #sidebar .nav-item' : '.mobile-menu';
   const active = open && root.querySelector('#sidebar [aria-current="page"]');
-  (active || root.querySelector(selector))?.focus();
+  if (open) {
+    active?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    (active || root.querySelector(selector))?.focus({ preventScroll: true });
+  }
+  else {
+    (menuOpener?.isConnected ? menuOpener : root.querySelector(selector))?.focus({ preventScroll: true });
+    menuOpener = undefined;
+  }
 }
 
 function syncNavigation() {
@@ -325,7 +340,7 @@ drawerQuery.addEventListener('change', () => {
   const sidebarFocused = root.querySelector('#sidebar')?.contains(document.activeElement);
   view.menu = false; syncNavigation();
   if (drawerQuery.matches && sidebarFocused) {
-    const selector = window.innerWidth <= 760 && root.querySelector('.is-conversation-open') ? '.inbox-back' : '.mobile-menu';
+    const selector = compactNavigation.matches && root.querySelector('.is-conversation-open') ? '.inbox-back' : '.mobile-menu';
     root.querySelector(selector)?.focus({ preventScroll: true });
   }
 });
@@ -342,8 +357,9 @@ document.addEventListener('keydown', event => {
 
 function mobileDock(queued) {
   const leadAccess = can(state, 'viewLeads');
+  const inMenu = !['dashboard', 'inbox', ...(leadAccess ? ['leads'] : [])].includes(view.page);
   const item = (page, label, glyph) => `<button type="button" data-page="${page}"${view.page === page ? ' aria-current="page"' : ''}>${icon(glyph, 21)}<span>${label}</span></button>`;
-  return `<nav class="mobile-dock" aria-label="Atalhos principais">${item('dashboard','Início','dashboard')}<button type="button" data-page="inbox" aria-label="Conversas${queued ? `, ${queued} na fila` : ''}"${view.page === 'inbox' ? ' aria-current="page"' : ''}>${icon('inbox', 21)}<span>Conversas</span>${queued ? `<small aria-hidden="true">${queued > 99 ? '99+' : queued}</small>` : ''}</button>${leadAccess ? item('leads','Leads','funnel') : `<button type="button" data-action="modal" data-modal="profile">${icon('user',21)}<span>Conta</span></button>`}<button type="button" data-action="menu" aria-controls="sidebar" aria-expanded="${view.menu}">${icon('menu',21)}<span>Menu</span></button></nav>`;
+  return `<nav class="mobile-dock" aria-label="Atalhos principais">${item('dashboard','Início','dashboard')}<button type="button" data-page="inbox" aria-label="Conversas${queued ? `, ${queued} na fila` : ''}"${view.page === 'inbox' ? ' aria-current="page"' : ''}>${icon('inbox', 21)}<span>Conversas</span>${queued ? `<small aria-hidden="true">${queued > 99 ? '99+' : queued}</small>` : ''}</button>${leadAccess ? item('leads','Leads','funnel') : `<button type="button" data-action="modal" data-modal="profile">${icon('user',21)}<span>Conta</span></button>`}<button type="button" class="${inMenu ? 'is-active' : ''}" data-action="menu" aria-label="${inMenu ? `Menu, página atual: ${esc(activePage()?.[1])}` : 'Menu completo'}" aria-controls="sidebar" aria-expanded="${view.menu}">${icon('menu',21)}<span>Menu</span></button></nav>`;
 }
 
 document.addEventListener('keydown', event => {
@@ -375,6 +391,7 @@ function sidebar(actor,queued) {
       return menu.length ? `<div class="nav-group"><p>${label}</p>${menu.map(([id,name,symbol]) => `<button class="nav-item ${view.page === id ? 'is-active' : ''}" data-page="${id}" aria-label="${name}" title="${name}" ${view.page === id ? 'aria-current="page"' : ''}>${icon(symbol,18)}<span>${name}</span>${id === 'inbox' && queued ? `<small>${queued}</small>` : ''}</button>`).join('')}</div>` : '';
     }).join('')}</nav>
     <div class="sidebar-foot">
+      <button class="theme-toggle sidebar-theme" type="button" data-action="theme-toggle"></button>
       ${can(state,'manageSettings') ? `<button class="channel-card" data-page="whatsapp" aria-label="WhatsApp Business: ${channelStatus}" title="WhatsApp Business: ${channelStatus}"><span class="channel-icon">${icon('whatsapp',19)}</span><span><strong>WhatsApp Business</strong><small class="${state.whatsapp?.connected ? 'channel-connected' : ''}"><i></i> ${channelStatus}</small></span>${icon('chevron',14)}</button>` : ''}
       <button class="side-profile" data-action="modal" data-modal="profile" aria-label="Minha conta: ${esc(actor.name)}" title="Minha conta">${avatar(actor.name,35,actor.avatarUrl)}<span><strong>${esc(actor.name)}</strong>${profileLabel}</span>${icon('chevron-down',15)}</button>
     </div>
@@ -511,6 +528,7 @@ function render(preserveSearch = false) {
     return;
   }
   const actor = currentUser(state);
+  const sidebarScroll = root.querySelector('.side-nav')?.scrollTop ?? 0;
   const editScope = `${editGeneration}:${actor.id}:${actor.role}:${JSON.stringify(actor.departmentIds)}`;
   const preservedForms = root.dataset.editScope === editScope && root.dataset.section === view.page
     ? Array.from(root.querySelectorAll('form[data-edited]')) : [];
@@ -536,7 +554,7 @@ function render(preserveSearch = false) {
     <div class="main-shell">
       <header class="topbar">
         <div class="breadcrumb"><button class="icon-button desktop-menu-toggle" type="button" data-action="toggle-sidebar" aria-controls="sidebar" aria-expanded="${!sidebarCollapsed}" aria-label="Recolher menu lateral">${icon('menu',21)}</button><button class="icon-button mobile-menu" aria-label="${view.menu ? 'Fechar menu' : 'Abrir menu'}" aria-controls="sidebar" aria-expanded="${view.menu}" data-action="menu">${icon('menu',21)}</button>
-          <span class="crumb-home">Central de atendimento</span>${icon('chevron',13)}<strong>${esc(activePage()?.[1] ?? 'Visão geral')}</strong>
+          <span class="crumb-home">${esc(activeGroup())}</span>${icon('chevron',13)}<strong>${esc(activePage()?.[1] ?? 'Visão geral')}</strong>
         </div>
         <div class="top-actions">
           ${isProduction() ? `<span class="live-pill" data-connection="${connection}" role="status" aria-live="polite"><i></i><span>${connectionText[connection]}</span></span>`
@@ -544,7 +562,7 @@ function render(preserveSearch = false) {
           <button class="icon-button theme-toggle" type="button" data-action="theme-toggle"></button>
           <button class="icon-button notification" aria-label="${unread ? `Ver notificações, ${unread} não lidas` : 'Ver notificações'}" data-action="modal" data-modal="notifications">${icon('bell',20)}${unread ? '<i></i>' : ''}</button>
           <span class="top-divider"></span>
-          <button class="top-profile" aria-label="Abrir minha conta" data-action="modal" data-modal="profile">${avatar(actor.name,33,actor.avatarUrl)}${icon('chevron-down',14)}</button>
+          <button class="top-profile" aria-label="Abrir minha conta: ${esc(actor.name)}, ${esc(roleText[actor.role])}" data-action="modal" data-modal="profile">${avatar(actor.name,33,actor.avatarUrl)}<span class="top-account-label"><strong>${esc(actor.name.split(' ')[0])}</strong><small>${esc(roleText[actor.role])}</small></span>${icon('chevron-down',14)}</button>
         </div>
       </header>
       ${isProduction() ? `<div class="connection-notice" data-connection-notice role="status"${connection === 'live' ? ' hidden' : ''}>${icon('info', 18)}<div><strong>${connection === 'connecting' ? 'Sincronizando a central' : 'Reconectando à central'}</strong><p>Os dados podem estar desatualizados. Seus rascunhos continuam nesta aba.</p></div><button type="button" class="btn btn-secondary" data-action="refresh-connection"${reconnectBusy ? ' disabled' : ''}>Atualizar agora</button></div>` : ''}
@@ -553,6 +571,7 @@ function render(preserveSearch = false) {
     </div>
     ${mobileDock(queued)}
   </div>`;
+  root.querySelector('.side-nav').scrollTop = sidebarScroll;
   for (const form of preservedForms) {
     const next = Array.from(root.querySelectorAll('form[data-form]')).find(candidate => candidate.dataset.form === form.dataset.form
       && (candidate.elements.id?.value ?? '') === (form.elements.id?.value ?? ''));
@@ -560,6 +579,7 @@ function render(preserveSearch = false) {
   }
   root.dataset.editScope = editScope;
   watchForms(root);
+  sectionNavigation.mount(root, view.page);
   syncNavigation();
   const chat = document.querySelector('#chat-history');
   if (chat) chat.scrollTop = chat.scrollHeight;
@@ -1126,6 +1146,7 @@ document.addEventListener('click', async e => {
   try {
     if (page) { go(page, undefined, target.dataset.inboxTab); return; }
     switch (action) {
+      case 'page-section': sectionNavigation.navigate(target.dataset.sectionTarget); break;
       case 'department-queue':
         if (can(state, 'manageDepartments') && state.departments.some(department => department.id === id)) {
           go('inbox', undefined, 'queued', false, id);
@@ -1175,7 +1196,7 @@ document.addEventListener('click', async e => {
         }, { modalOnly: view.page === 'leads' });
         break;
       }
-      case 'menu': setMobileMenu(!view.menu); break;
+      case 'menu': setMobileMenu(!view.menu, target); break;
       case 'modal': openModal(modalName,id); break;
       case 'close-modal': requestLeave(() => modal.close(), { modalOnly: true }); break;
       case 'next-conversation': go('inbox', id); break;
@@ -1190,7 +1211,7 @@ document.addEventListener('click', async e => {
         view.selected = null;
         history.replaceState(null,'','#inbox');
         render();
-        if (window.innerWidth <= 760) {
+        if (compactNavigation.matches) {
           const heading = root.querySelector('#inbox-conversations-title');
           if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
         } else root.querySelector('[data-action="inbox-search"]')?.focus({ preventScroll: true });
