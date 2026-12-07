@@ -17,6 +17,13 @@ const deliveryLabels = {
   cancelled: ['info', 'Envio cancelado na transição do canal'],
   owner_blocked: ['lock', 'Envio bloqueado: outro provedor controla a conversa'],
 };
+const deliveryHelp = {
+  failed: 'Esta mensagem não foi entregue. Confira as condições do canal antes de enviar outra mensagem.',
+  unknown: 'O envio ainda não foi confirmado. Confira o histórico antes de enviar novamente para evitar duplicidade.',
+  owner_blocked: 'O controle da conversa bloqueou o envio. Peça ao administrador para conferir o canal.',
+  cancelled: 'O envio foi cancelado após a mudança do canal e não será reenviado automaticamente.',
+};
+export const deliveryGuidance = status => deliveryHelp[status] ?? '';
 const day = 86_400_000;
 const dayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', dateStyle: 'short' });
 const dayLabel = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: 'numeric', month: 'long' });
@@ -49,6 +56,8 @@ function entryTime(value, today) {
 function listItem(conversation, selected, department, tab, today) {
   const at = tab === 'queued' ? conversation.queuedAt ?? conversation.createdAt : latestAt(conversation);
   const status = statuses[conversation.status] ?? '';
+  const message = latestMessage(conversation);
+  const attention = message?.from === 'agent' && deliveryGuidance(message.deliveryStatus);
   return `<li>
     <button type="button" class="conversation-item${conversation.id === selected?.id ? ' selected' : ''}"
       data-action="conversation" data-id="${esc(conversation.id)}" data-status="${esc(conversation.status)}"
@@ -62,6 +71,7 @@ function listItem(conversation, selected, department, tab, today) {
         <small>${esc(latestText(conversation))}</small>
         <span class="inbox-contact-meta">
           <span class="mini-dept">${esc(department)}</span>
+          ${attention ? `<span class="inbox-send-attention">${icon('info', 12)}${esc(deliveryLabels[message.deliveryStatus]?.[1])}</span>` : ''}
           ${tab === 'all' && status ? `<span class="inbox-row-status"><i></i>${esc(status)}</span>` : ''}
         </span>
       </span>
@@ -165,6 +175,7 @@ function chatMessages(conversation, today, yesterday) {
           ${delivery ? `<span class="chat-delivery" data-delivery="${esc(message.deliveryStatus)}" title="${esc(delivery[1])}">
             ${icon(delivery[0], 13)}<span>${esc(delivery[1])}</span></span>` : ''}
         </div>
+        ${outgoing && deliveryGuidance(message.deliveryStatus) ? `<p class="chat-delivery-help">${esc(deliveryGuidance(message.deliveryStatus))}</p>` : ''}
       </div>
     </div>`;
   }).join('');

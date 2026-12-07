@@ -301,13 +301,18 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   }]));
   const delivered = await request('/api/conversations/' + firstTicket.id, { cookie: first.cookie });
   assert.equal(delivered.conversation.messages.at(-1).deliveryStatus, 'delivered');
+  assert.ok(delivered.conversation.deliveryRevision >= 1);
+  const deliveredState = await agentStream.find(state => state.conversations.some(item => item.id === firstTicket.id && item.messages.at(-1)?.deliveryStatus === 'delivered'));
+  assert.equal(deliveredState.conversations.find(item => item.id === firstTicket.id).deliveryRevision, delivered.conversation.deliveryRevision);
 
   const echoPayload = JSON.parse(webhookBody(null));
   const echoChange = echoPayload.entry[0].changes[0];
   echoChange.field = 'smb_message_echoes';
   echoChange.value.message_echoes = [{
     from: '15550783881', to: phoneOne, to_user_id: 'BR.Qa_' + run,
-    id: 'wamid.app-echo-' + run, timestamp, type: 'text',
+    // A later app message must sort after the millisecond-precision API reply.
+    // The receiver clamps this slightly future second to its current clock.
+    id: 'wamid.app-echo-' + run, timestamp: String(Math.floor(Date.now() / 1000) + 1), type: 'text',
     text: { body: 'Continuação enviada no aplicativo Business.' },
   }];
   const echoBefore = (await request('/api/state', { cookie: first.cookie })).state;
@@ -325,6 +330,15 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   assert.equal(echoMessage.from, 'agent');
   assert.equal(echoMessage.source, 'business_app');
   assert.equal((await db.doc('hospitalOperations/main').collection('whatsappOutbox').get()).size, beforeJobs.size);
+
+  const deliveryBeforeRead = echoed.deliveryRevision;
+  await send(webhookBody(null, undefined, [{ id: reply.id, recipient_id: phoneOne, status: 'read', timestamp, biz_opaque_callback_data: reply.callbackData }]));
+  const readState = await agentStream.find(state => state.conversations.some(item => item.id === firstTicket.id && item.deliveryRevision > deliveryBeforeRead));
+  const readSummary = readState.conversations.find(item => item.id === firstTicket.id);
+  assert.equal(readSummary.messages.at(-1).source, 'business_app', 'A receipt for an older message must not replace the latest preview.');
+  assert.equal(readSummary.messageCount, messageCount);
+  const readDetail = await request('/api/conversations/' + firstTicket.id, { cookie: first.cookie });
+  assert.equal(readDetail.conversation.messages.find(item => item.outboxId === reply.callbackData).deliveryStatus, 'read');
 
   const meta = db.doc('hospitalOperations/main');
   const conversations = meta.collection('conversations');

@@ -39,7 +39,11 @@ export function createOutbox(db, client, {
   let wakeRequested = false;
   let observedPaused = false;
 
-  function writeDelivery(tx, ref, previous, next, metadata) {
+  async function writeDelivery(tx, ref, previous, next, metadata) {
+    const changed = (previous.deliveryStatus ?? previous.status) !== (next.deliveryStatus ?? next.status);
+    const conversationRef = !previous.campaignId && changed && documentId.test(previous.conversationId ?? '')
+      ? meta.collection('conversations').doc(previous.conversationId) : null;
+    const conversation = conversationRef ? (await tx.get(conversationRef)).data() : null;
     tx.set(ref, next);
     const revision = metadata?.revision;
     if (previous.campaignId && Number.isSafeInteger(revision)) {
@@ -58,8 +62,15 @@ export function createOutbox(db, client, {
       } else tx.update(meta, { revision: revision + 1 });
       return;
     }
-    if (previous.conversationId && Number.isSafeInteger(revision) &&
-        (previous.deliveryStatus ?? previous.status) !== (next.deliveryStatus ?? next.status)) {
+    if (previous.conversationId && Number.isSafeInteger(revision) && changed) {
+      if (conversation) {
+        const update = { deliveryRevision: (Number.isSafeInteger(conversation.deliveryRevision) ? conversation.deliveryRevision : 0) + 1 };
+        if (conversation.lastMessage?.outboxId === ref.id || (typeof previous.messageId === 'string' && conversation.lastMessage?.id === previous.messageId)) {
+          update.lastMessage = { ...conversation.lastMessage, deliveryStatus: next.deliveryStatus ?? next.status,
+            deliveryStatusAt: next.deliveryStatusAt ?? next.updatedAt };
+        }
+        tx.update(conversationRef, update);
+      }
       tx.update(meta, { revision: revision + 1 });
     }
   }
@@ -71,7 +82,7 @@ export function createOutbox(db, client, {
       const metadata = (await tx.get(meta)).data();
       const job = (await tx.get(ref)).data();
       if (job?.status !== 'sending' || !job.leaseUntil || job.leaseUntil > date) return;
-      writeDelivery(tx, ref, job, {
+      await writeDelivery(tx, ref, job, {
         ...removeLease(job),
         status: 'unknown',
         updatedAt: date,
@@ -133,7 +144,7 @@ export function createOutbox(db, client, {
         next.status = blocked.status;
         next.updatedAt = date;
         next.lastError = { code: blocked.code ?? null, httpStatus: null, reason: blocked.reason };
-        writeDelivery(tx, ref, job, next, metadata);
+        await writeDelivery(tx, ref, job, next, metadata);
         return suppressed;
       }
       const next = { ...job };
@@ -143,7 +154,7 @@ export function createOutbox(db, client, {
       next.leaseToken = randomUUID();
       next.leaseUntil = iso(Date.parse(date) + leaseMs);
       next.updatedAt = date;
-      if (job.campaignId) writeDelivery(tx, ref, job, next, metadata);
+      if (job.campaignId) await writeDelivery(tx, ref, job, next, metadata);
       else tx.set(ref, next);
       return next;
     });
@@ -171,7 +182,7 @@ export function createOutbox(db, client, {
           next.nextAttemptAt = iso(now() + Math.min(60_000, 5_000 * 2 ** (job.attempts - 1)));
         }
       }
-      writeDelivery(tx, ref, job, next, metadata);
+      await writeDelivery(tx, ref, job, next, metadata);
     });
   }
 
@@ -272,7 +283,7 @@ export function createOutbox(db, client, {
         ...(ownerBlocked ? { reason: 'not_thread_owner' } : {}),
       };
       else delete next.lastError;
-      writeDelivery(tx, ref, job, next, metadata);
+      await writeDelivery(tx, ref, job, next, metadata);
       return true;
     });
   }

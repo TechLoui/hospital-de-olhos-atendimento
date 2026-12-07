@@ -1,4 +1,14 @@
 /* Editorial layout and finite decorative motion. Operational state stays in the UI. */
+.connection-notice { display: flex; gap: 12px; align-items: center; margin: 16px 36px 0; padding: 15px 18px; border: 1px solid color-mix(in srgb, #a58e71 48%, var(--border)); border-left: 3px solid #a58e71; background: var(--surface); border-radius: 10px; }
+.connection-notice > svg { flex-shrink: 0; color: var(--bronze); }
+.connection-notice > div { flex: 1; min-width: 0; }
+.connection-notice strong { font-size: .9375rem; font-weight: 600; }
+.connection-notice p { margin-top: 4px; color: var(--muted); font-size: .875rem; line-height: 1.55; }
+.connection-notice .btn { flex-shrink: 0; min-height: 42px; }
+.chat-bubble .chat-delivery-help { border-top: 1px solid var(--border); margin-top: 10px; padding-top: 9px; font-size: .8125rem; line-height: 1.6; color: var(--muted); }
+.inbox-send-attention { display: inline-flex; gap: 4px; align-items: center; color: var(--bronze); font-size: .75rem; }
+.lente-shell .admin-data-table tr.lead-focus-target { outline: 2px solid var(--primary); outline-offset: -2px; background: var(--surface-soft); }
+@media (max-width: 800px) { .connection-notice { margin: 12px 17px 0; flex-wrap: wrap; } .connection-notice > div { flex-basis: calc(100% - 45px); } .connection-notice .btn { margin-left: 30px; } }
 #discard-dialog { width: min(calc(100% - 28px), 490px); }
 #discard-dialog .dialog-head { padding: 26px 26px 20px; }
 #discard-dialog .dialog-head h2 { font-size: 1.5rem; }

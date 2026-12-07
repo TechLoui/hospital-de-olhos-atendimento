@@ -96,6 +96,41 @@ test('observe mode sends neither menus nor replies and avoids repeatedly scannin
   assert.equal(data.get(root).revision, 1);
 });
 
+test('delivery changes version the exact conversation even when the receipt belongs to an older message', async () => {
+  const data = fixture({ jobs: { reply: pending({ messageId: '1' }) } });
+  const path = root + '/conversations/case-1';
+  const lastMessage = { id: '2', from: 'patient', text: 'Outra mensagem', at };
+  data.set(path, { id: 'case-1', messageCount: 2, lastMessage });
+  data.set(root + '/conversations/unrelated', { deliveryRevision: 99 });
+  const outbox = createOutbox(data.db, { async sendText() { return { id: 'wamid.versioned', status: 'accepted' }; } }, { now: () => Date.parse(at) });
+  await outbox.runOnce();
+  assert.equal(data.get(path).deliveryRevision, 1);
+  assert.deepEqual(data.get(path).lastMessage, lastMessage);
+  assert.equal(await outbox.handleStatus({ id: 'wamid.versioned', callbackData: 'reply', to: phone, at, status: 'delivered' }), true);
+  assert.equal(data.get(path).deliveryRevision, 2);
+  assert.equal(await outbox.handleStatus({ id: 'wamid.versioned', callbackData: 'reply', to: phone, at, status: 'delivered' }), false);
+  assert.equal(data.get(path).deliveryRevision, 2);
+  assert.equal(data.get(path).messageCount, 2);
+  assert.deepEqual(data.get(path).lastMessage, lastMessage);
+  assert.equal(data.get(root + '/conversations/unrelated').deliveryRevision, 99);
+});
+
+test('latest-message failures expose the current status and time without replacing the text or creating ghost conversations', async () => {
+  const data = fixture({ jobs: { reply: pending({ messageId: '1' }) } });
+  const path = root + '/conversations/case-1';
+  data.set(path, { lastMessage: { id: '1', outboxId: 'reply', from: 'agent', text: 'Resposta de teste', at } });
+  const outbox = createOutbox(data.db, { async sendText() { throw new WhatsAppSendError('Recusado', { outcome: 'rejected', retryable: false }); } }, { now: () => Date.parse(at) });
+  await outbox.runOnce();
+  const summary = data.get(path);
+  assert.equal(summary.deliveryRevision, 1);
+  assert.equal(summary.lastMessage.deliveryStatus, 'failed');
+  assert.equal(summary.lastMessage.deliveryStatusAt, at);
+  assert.equal(summary.lastMessage.text, 'Resposta de teste');
+  const missing = fixture({ jobs: { reply: pending() } });
+  await createOutbox(missing.db, { async sendText() { return { id: 'wamid.no-case' }; } }, { now: () => Date.parse(at) }).runOnce();
+  assert.equal(missing.get(path), undefined);
+});
+
 test('a changed channel generation permanently cancels pending old jobs before any provider call', async () => {
   const data = fixture({ channel: { mode: 'active', generation: 'generation-2', changedAt: at }, jobs: {
     stale: pending({ channelGeneration: 'generation-1' }), legacy: pending(),

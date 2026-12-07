@@ -12,6 +12,7 @@ import { createPageMotion } from './page-identity.js';
 import { createReplyDrafts } from './reply-drafts.js';
 import { processFormIssue } from './processes.js';
 import { createFormEdits, tracksEdits } from './form-edits.js';
+import { collectNotifications } from './notifications.js';
 
 const root = document.querySelector('#app');
 const modal = document.querySelector('#modal');
@@ -20,6 +21,7 @@ const formEdits = createFormEdits();
 let editGeneration = 0;
 let leaveRequest;
 let lastEditorFocus;
+let reconnectBusy = false;
 const pageMotion = createPageMotion();
 const replyDrafts = createReplyDrafts();
 const iconSheet = new Image();
@@ -132,6 +134,7 @@ const adminFilterNames = {
 const filtersFor = (page) => adminFilters.get(page) ?? {};
 
 function clearAdminSession() {
+  reconnectBusy = false;
   ++editGeneration;
   leaveRequest = undefined;
   lastEditorFocus = undefined;
@@ -323,6 +326,11 @@ function setConnection(value) {
     badge.dataset.connection = value;
     badge.lastElementChild.textContent = connectionText[value];
   }
+  const notice = root.querySelector('[data-connection-notice]');
+  if (notice) {
+    notice.hidden = value === 'live';
+    notice.querySelector('strong').textContent = value === 'connecting' ? 'Sincronizando a central' : 'Reconectando à central';
+  }
 }
 
 function renderAdminPage() {
@@ -454,6 +462,7 @@ function render(preserveSearch = false) {
           <button class="top-profile" aria-label="Abrir minha conta" data-action="modal" data-modal="profile">${avatar(actor.name,33,actor.avatarUrl)}${icon('chevron-down',14)}</button>
         </div>
       </header>
+      ${isProduction() ? `<div class="connection-notice" data-connection-notice role="status"${connection === 'live' ? ' hidden' : ''}>${icon('info', 18)}<div><strong>${connection === 'connecting' ? 'Sincronizando a central' : 'Reconectando à central'}</strong><p>Os dados podem estar desatualizados. Seus rascunhos continuam nesta aba.</p></div><button type="button" class="btn btn-secondary" data-action="refresh-connection"${reconnectBusy ? ' disabled' : ''}>Atualizar agora</button></div>` : ''}
       <main id="main" tabindex="-1" class="main-content">${page}</main>
       <footer class="workspace-footer"><span class="workspace-signature">Hospital de Olhos de Rio Verde</span><span class="workspace-timezone">${icon('clock', 14)} Horário de Brasília</span></footer>
     </div>
@@ -515,7 +524,7 @@ function loadSelectedHistory() {
     return;
   }
   if (selectedHistory && selectedHistory.conversation.id !== summary.id) selectedHistory = undefined;
-  const signature = JSON.stringify([summary.messageCount, summary.messages]);
+  const signature = JSON.stringify([summary.messageCount, summary.deliveryRevision, summary.messages]);
   if (selectedHistory?.signature === signature && selectedHistory.conversation.id === summary.id) return;
   if (historyRequest?.id === summary.id && historyRequest.signature === signature) return;
   const request = { id: summary.id, signature };
@@ -738,36 +747,19 @@ async function update(action) {
 }
 
 function notifications() {
-  const actor = currentUser(state);
-  const lastRead = state.notificationsReadAt ?? state.notificationReads?.[actor.id];
-  const notices = [];
-  for (const item of getVisibleConversations(state)) {
-    if (actor.role !== 'agent' && item.status === 'queued') {
-      notices.push({ item, at: item.queuedAt ?? item.createdAt, description: 'Novo contato na fila' });
-    }
-    if (item.status === 'active' && item.agentId === actor.id && item.assignedAt) {
-      notices.push({ item, at: item.assignedAt, description: 'Atendimento atribuído a você' });
-    }
-  }
-  if (can(state, 'viewLeads')) {
-    for (const item of getVisibleLeads(state)) {
-      if (item.status === 'new') notices.push({ item, at: item.createdAt, description: 'Novo lead encaminhado', lead: true });
-    }
-  }
-  return notices.sort((left, right) => Date.parse(right.at) - Date.parse(left.at))
-    .map(notice => ({ ...notice, unread: !lastRead || Date.parse(notice.at) > Date.parse(lastRead) }));
+  return collectNotifications(state);
 }
 
 function renderNotifications() {
   const notices = notifications();
   const rows = notices.slice(0, 14).map(({ item, at, description, lead, unread }) => `
     <button class="notification-row${unread ? ' notice-unread' : ''}" type="button"
-      ${lead ? 'data-page="leads"' : `data-action="conversation" data-id="${esc(item.id)}"`}>
+      data-action="${lead ? 'open-lead' : 'conversation'}" data-id="${esc(item.id)}">
       ${avatar(item.name, 33)}<span><strong>${esc(item.name)}</strong><small>${description} · ${fmtDate(at)}</small></span>
       ${unread ? '<i aria-hidden="true"></i><span class="sr-only">Não lida</span>' : ''}
     </button>`).join('');
   return `<div class="dialog-head">
-    <div><h2 id="dialog-title">Notificações</h2><p>Novas conversas, atribuições e encaminhamentos.</p></div>
+    <div><h2 id="dialog-title">Notificações</h2><p>Conversas, encaminhamentos e envios que precisam de atenção.</p></div>
     <button class="icon-button" type="button" data-action="close-modal" aria-label="Fechar">${icon('x')}</button>
   </div><div class="dialog-body">${rows || '<p class="small-empty">Nenhuma notificação recente.</p>'}</div>
   ${notices.some(notice => notice.unread) ? '<div class="dialog-foot"><button type="button" class="btn btn-secondary" data-action="mark-notifications-read">Marcar todas como lidas</button></div>' : ''}`;
@@ -1047,6 +1039,34 @@ document.addEventListener('click', async e => {
   try {
     if (page) { go(page, undefined, target.dataset.inboxTab); return; }
     switch (action) {
+      case 'refresh-connection': {
+        if (!isProduction() || reconnectBusy) break;
+        reconnectBusy = true; target.disabled = true;
+        try {
+          const { state: next } = await productionClient.getState();
+          if (epoch !== sessionEpoch) break;
+          acceptProductionState(next); renderRealtime(); connectRealtime();
+        } finally {
+          if (epoch === sessionEpoch) {
+            reconnectBusy = false;
+            const button = root.querySelector('[data-action="refresh-connection"]');
+            if (button) button.disabled = false;
+          }
+        }
+        break;
+      }
+      case 'open-lead': {
+        if (!can(state, 'viewLeads')) break;
+        if (!getVisibleLeads(state).some(lead => lead.id === id)) { notify('Este lead não está mais disponível para o seu perfil.', true); break; }
+        requestLeave(() => {
+          adminFilters.delete('leads');
+          go('leads', undefined, undefined, true);
+          const form = Array.from(root.querySelectorAll('form[data-form="lead"]')).find(candidate => candidate.elements.id.value === id);
+          const row = form?.closest('tr');
+          if (row) { row.tabIndex = -1; row.classList.add('lead-focus-target'); row.focus({ preventScroll: true }); row.scrollIntoView({ block: 'center' }); }
+        }, { modalOnly: view.page === 'leads' });
+        break;
+      }
       case 'menu': setMobileMenu(!view.menu); break;
       case 'modal': openModal(modalName,id); break;
       case 'close-modal': requestLeave(() => modal.close(), { modalOnly: true }); break;
