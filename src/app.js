@@ -207,9 +207,9 @@ function focusConversation() {
   root.querySelector('.conversation-head h2[tabindex="-1"]')?.focus({ preventScroll: true });
 }
 
-function go(page,id,inboxTab,approved = false) {
+function go(page,id,inboxTab,approved = false,inboxDepartment = '') {
   if (!allowed(page)) return;
-  if (!approved) return requestLeave(() => go(page,id,inboxTab,true), { modalOnly: page === view.page });
+  if (!approved) return requestLeave(() => go(page,id,inboxTab,true,inboxDepartment), { modalOnly: page === view.page });
   if (modal.open) modal.close();
   const fromMenu = view.menu;
   const changingPage = page !== view.page;
@@ -217,6 +217,7 @@ function go(page,id,inboxTab,approved = false) {
   view.page = page;
   view.selected = id || null;
   if (page === 'inbox' && inboxTab === 'queued') view.tab = 'queued';
+  if (page === 'inbox' && inboxDepartment) view.department = inboxDepartment;
   view.menu = false;
   history.replaceState(null,'','#' + page + (id ? '/' + id : ''));
   render();
@@ -403,6 +404,9 @@ function renderAdminPage() {
 }
 
 function syncAdminFilterReset() {
+  for (const button of root.querySelectorAll('[data-lead-stage]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.leadStage === (filtersFor('leads').status || '')));
+  }
   const reset = root.querySelector('.admin-filter-toolbar [data-action="reset-admin-filters"]');
   if (reset) reset.disabled = !Object.values(filtersFor(view.page)).some(Boolean);
   const toolbar = root.querySelector('.admin-filter-toolbar');
@@ -459,6 +463,10 @@ function renderAdminFilterResults() {
   template.innerHTML = renderAdminPage();
   const next = template.content.querySelector('[data-admin-filter-results]');
   if (!next) return;
+  for (const button of root.querySelectorAll('[data-lead-stage]')) {
+    const replacement = [...template.content.querySelectorAll('[data-lead-stage]')].find(item => item.dataset.leadStage === button.dataset.leadStage);
+    if (replacement) button.querySelector('strong').textContent = replacement.querySelector('strong').textContent;
+  }
   restoreLeadDrafts(next);
   for (const node of next.querySelectorAll('.reveal')) node.classList.add('is-visible');
   current.replaceChildren(...next.childNodes);
@@ -1118,6 +1126,18 @@ document.addEventListener('click', async e => {
   try {
     if (page) { go(page, undefined, target.dataset.inboxTab); return; }
     switch (action) {
+      case 'department-queue':
+        if (can(state, 'manageDepartments') && state.departments.some(department => department.id === id)) {
+          go('inbox', undefined, 'queued', false, id);
+        }
+        break;
+      case 'lead-stage': {
+        const status = target.dataset.leadStage;
+        if (view.page !== 'leads' || !can(state, 'viewLeads') || !['', 'new', 'in_progress', 'converted', 'lost'].includes(status)) break;
+        const field = root.querySelector('[data-admin-filter="status"]');
+        if (field) { field.value = status; updateAdminFilter(field); }
+        break;
+      }
       case 'toggle-sidebar':
         sidebarCollapsed = !sidebarCollapsed;
         try { localStorage.setItem(sidebarKey, String(sidebarCollapsed)); } catch {}

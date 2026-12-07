@@ -12,6 +12,14 @@ O refinamento preserva a logo, as imagens e a paleta azul com taupe. `src/worksp
 - A Caixa de entrada usa a altura disponível da área de trabalho, com lista limitada em largura e mais espaço para o histórico.
 - Em telas baixas, o título da página e o rodapé deixam espaço para a conversa. No celular na horizontal, a conversa aberta também pode usar a área completa.
 
+## Diretórios e acompanhamento
+
+- Equipe apresenta resumos separados de acessos ativos, pessoas disponíveis e pessoas em pausa. Cada linha mostra os departamentos em etiquetas e a ocupação atual em relação à capacidade configurada, calculada a partir dos atendimentos em curso.
+- Departamentos usam cards com descrição, status e contagens reais de equipe, atendimentos e fila. O atalho “Ver fila” abre a Caixa de entrada já filtrada pelo setor e pela fila.
+- Leads têm atalhos por etapa com contagem que respeita a busca e o departamento. Os atalhos e o seletor de etapa permanecem sincronizados; alterações ainda não salvas nos leads sobrevivem à troca de filtros.
+- Os acessos rápidos da visão geral têm uma organização mais clara. A área sem conversa selecionada explica como começar, sem preencher a central com conteúdo fictício.
+- Os novos componentes se adaptam à largura disponível, mantêm navegação por teclado e usam as mesmas cores semânticas nos temas claro e escuro.
+
 ## Celular e tablet
 
 - Abaixo de 960 pixels, o menu fica em uma gaveta. O fundo fica inerte enquanto ela está aberta; Tab permanece no menu e Escape fecha a gaveta com retorno do foco.
@@ -31,5 +39,7 @@ Os ajustes preservam temas claro e escuro, foco visível, preferência por movim
 ## Verificação
 
 O CSS foi analisado por Lightning CSS sem avisos. A interação foi exercitada em DOM simulado com alterações de consultas de mídia e altura visual: gaveta, isolamento do fundo, foco, Escape, menu recolhível, filtros, redimensionamento com teclado e permissões da barra inferior.
+
+A revisão dos diretórios também validou em DOM simulado as contagens de ocupação, o atalho de departamento, a sincronização das etapas dos leads e a preservação de rascunhos durante a filtragem. A suíte Node passou em 142 testes, com um cenário de emuladores Firebase não executado nesta mudança de frontend.
 
 Essas verificações não confirmam pixels, ausência de recortes ou aparência em dispositivos reais. O controle do navegador desta conversa continua indisponível, portanto a conferência visual permanece pendente.
