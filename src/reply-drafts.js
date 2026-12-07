@@ -16,6 +16,7 @@ export function createReplyDrafts() {
       else values.delete(id);
     },
     get(id) { return values.get(id) ?? ''; },
+    hasAny() { return values.size > 0; },
     begin(id) {
       if (!actor || !id || sending.has(id)) return false;
       sending.add(id);

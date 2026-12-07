@@ -1,6 +1,7 @@
 export function departmentDependencies(state, id) {
   return [
     ['conversations', state.conversations.filter(item => item.departmentId === id && item.status !== 'closed').length, 'atendimento aberto', 'atendimentos abertos'],
+    ['leads', (state.leads ?? []).filter(item => item.departmentId === id && ['new', 'in_progress'].includes(item.status)).length, 'lead pendente de acompanhamento', 'leads pendentes de acompanhamento'],
     ['users', state.users.filter(user => user.active && user.role !== 'admin' && user.departmentIds.includes(id)
       && !state.departments.some(department => department.id !== id && department.active && user.departmentIds.includes(department.id))).length, 'usuário sem outro departamento ativo', 'usuários sem outro departamento ativo'],
     ['flow', Number(state.flow.fallbackDepartmentId === id) + state.flow.options.filter(item => item.departmentId === id).length, 'destino no pré-atendimento', 'destinos no pré-atendimento'],

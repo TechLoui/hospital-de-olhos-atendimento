@@ -1,4 +1,16 @@
 /* Editorial layout and finite decorative motion. Operational state stays in the UI. */
+#discard-dialog { width: min(calc(100% - 28px), 490px); }
+#discard-dialog .dialog-head { padding: 26px 26px 20px; }
+#discard-dialog .dialog-head h2 { font-size: 1.5rem; }
+#discard-dialog .dialog-head p { margin-top: 11px; font-size: .9375rem; line-height: 1.65; }
+#discard-dialog .dialog-foot { padding: 18px 26px 24px; flex-wrap: wrap; gap: 10px; }
+#discard-dialog .btn-danger { color: #fff; border-color: #8e483f; background: #8e483f; }
+#discard-dialog .btn { min-height: 44px; flex: 1; white-space: normal; }
+html[data-theme="dark"] #discard-dialog .btn-danger { background: #984e45; border-color: #984e45; }
+.admin-lead-destination { display: grid; gap: 8px; min-width: 145px; }
+.admin-lead-destination > strong { font-weight: 600; }
+.admin-lead-destination > small { display: block; max-width: 32ch; color: var(--muted); font-size: .8125rem; line-height: 1.55; overflow-wrap: anywhere; }
+.admin-lead-destination .admin-text-action { justify-self: start; }
 .process-outcome { display: flex; align-items: flex-start; gap: 14px; padding: 19px; margin-bottom: 20px; background: var(--surface-soft); border: 1px solid var(--border); border-radius: 12px; }
 .process-outcome-icon { display: grid; place-items: center; flex: 0 0 39px; width: 39px; height: 39px; border-radius: 10px; color: var(--primary); background: var(--surface); border: 1px solid var(--border); }
 .process-outcome > div { min-width: 0; }

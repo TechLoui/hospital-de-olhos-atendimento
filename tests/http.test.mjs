@@ -27,6 +27,22 @@ test('HTTP transfer preserves bounded internal context and rejects invalid notes
   assert.equal(actions.length, 1);
 });
 
+test('HTTP lead routing forwards the expected destination and rejects missing concurrency checks', async context => {
+  const state = { ...initialState(), revision: 1 };
+  const actions = [];
+  const origin = await launch(context, {
+    accounts: { async verify() { return state.users.find(user => user.id === 'admin'); } },
+    store: { subscribe: () => () => {}, async act(uid, action) { actions.push(action); return state; } },
+  });
+  const request = body => fetch(origin + '/api/actions', { method: 'POST', headers: { Origin: 'http://127.0.0.1', Cookie: 'ho_local_session=admin', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const action = { type: 'reassignLead', id: 'lead-1', expectedDepartmentId: 'exames', departmentId: 'recepcao', notes: 'Retorno pendente' };
+  assert.equal((await request(action)).status, 200);
+  assert.deepEqual(actions[0], action);
+  assert.equal((await request({ ...action, expectedDepartmentId: undefined })).status, 400);
+  assert.equal((await request({ ...action, notes: 'x'.repeat(501) })).status, 400);
+  assert.equal(actions.length, 1);
+});
+
 async function launch(context, options = {}) {
   const server = createHospitalServer({
     store: { subscribe: () => () => {} }, accounts: {},

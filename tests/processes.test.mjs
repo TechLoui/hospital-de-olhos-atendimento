@@ -93,3 +93,32 @@ test('a closed attendance offers the oldest case assigned to the same agent as t
   state.conversations = state.conversations.filter(item => item.status === 'closed');
   assert.match(renderInbox({ ...state, mode: 'production' }, { selected: 'ativo-4', tab: 'all' }), /data-inbox-tab="queued">Ver fila/);
 });
+
+test('manual lead routing preserves the stage, records internal context and rejects an outdated destination', () => {
+  const state = initialState();
+  const lead = state.leads.find(item => item.status === 'new');
+  const destination = state.departments.find(item => item.active && item.id !== lead.departmentId);
+  const action = { type: 'reassignLead', id: lead.id, expectedDepartmentId: lead.departmentId, departmentId: destination.id, notes: '  Confirmar o retorno solicitado.  ' };
+  const next = applyAction(state, action);
+  const moved = next.leads.find(item => item.id === lead.id);
+  assert.equal(moved.departmentId, destination.id);
+  assert.equal(moved.status, lead.status);
+  assert.equal(moved.assignmentNote, 'Confirmar o retorno solicitado.');
+  assert.equal(moved.reassignedBy, 'admin');
+  assert.deepEqual(next.conversations, state.conversations);
+  assert.throws(() => applyAction(next, action), /mudou de departamento/);
+});
+
+test('supervisors can route leads only between their own active departments and completed leads stay final', () => {
+  const state = initialState();
+  const lead = state.leads.find(item => item.status === 'new');
+  lead.departmentId = 'exames';
+  state.currentUserId = 'ana';
+  const action = { type: 'reassignLead', id: lead.id, expectedDepartmentId: 'exames', departmentId: 'agendamentos' };
+  assert.equal(applyAction(state, action).leads.find(item => item.id === lead.id).departmentId, 'agendamentos');
+  assert.throws(() => applyAction(state, { ...action, departmentId: 'recepcao' }), /sob sua supervisão/);
+  lead.status = 'converted';
+  assert.throws(() => applyAction(state, action), /Somente leads pendentes/);
+  state.currentUserId = 'gabriel';
+  assert.throws(() => applyAction(state, action), /permissão/);
+});

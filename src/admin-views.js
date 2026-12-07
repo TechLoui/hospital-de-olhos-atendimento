@@ -361,7 +361,7 @@ function leads(state, { filters }) {
     return [
       person(lead.name, name),
       `<div class="admin-lead-topic"><strong>${esc(topic?.name || 'A classificar')}</strong><span>${review ? badge('Revisar assunto', 'amber') : topic ? badge('Classificado', 'blue') : '<small>Aguardando identificação</small>'}</span><button class="admin-text-action" type="button" data-action="review-lead" data-id="${esc(lead.id)}">${icon('tag', 14)} ${topic ? 'Revisar' : 'Classificar'}</button></div>`,
-      esc(departmentName(state, lead.departmentId)),
+      `<div class="admin-lead-destination"><strong>${esc(departmentName(state, lead.departmentId))}</strong>${['new', 'in_progress'].includes(lead.status) ? `<button class="admin-text-action" type="button" data-action="modal" data-modal="lead-transfer" data-id="${esc(lead.id)}">${icon('transfer', 14)} Encaminhar</button>` : ''}${lead.assignmentNote ? `<small>${esc(lead.assignmentNote)}</small>` : ''}</div>`,
       `<time datetime="${esc(lead.createdAt)}">${fmtDate(lead.createdAt)}</time>`,
       `<form class="admin-inline-form" data-form="lead">
         <input name="id" type="hidden" value="${esc(lead.id)}">
@@ -615,6 +615,23 @@ function categoryModal(state, id) {
     wizardForm('category', fields, category ? 'Salvar alterações' : 'Criar motivo', { id: category?.id }));
 }
 
+export function renderLeadTransferOutcome(state, departmentId) {
+  const department = state.departments.find(item => item.id === departmentId && item.active);
+  if (!department) return '<p class="process-outcome-hint">Escolha o destino na etapa anterior.</p>';
+  return `<div class="process-outcome"><span class="process-outcome-icon">${icon('funnel', 21)}</span><div><strong>Acompanhamento por ${esc(department.name)}</strong><p>A etapa do lead será mantida. Este encaminhamento não transfere a conversa nem envia mensagens ao contato.</p></div></div>`;
+}
+
+function leadTransferModal(state, id) {
+  const lead = getVisibleLeads(state).find(item => item.id === id && ['new', 'in_progress'].includes(item.status));
+  if (!lead) return '';
+  const actor = state.users.find(item => item.id === state.currentUserId);
+  const destinations = state.departments.filter(item => item.active && item.id !== lead.departmentId && (actor.role === 'admin' || actor.departmentIds.includes(item.id)));
+  return modal('Encaminhar lead', 'Defina a equipe que continuará o acompanhamento.', wizardForm('reassignLead', [
+    ['Equipe de destino', `<input type="hidden" name="expectedDepartmentId" value="${esc(lead.departmentId)}"><p class="automation-review-person">${icon('user', 18)}<strong>${esc(lead.name)}</strong></p>${field('Departamento', `<select name="departmentId" required>${selectOptions([['', 'Escolha um departamento'], ...destinations.map(item => [item.id, item.name])], '')}</select>`)}${destinations.length ? '' : '<p class="process-field-hint">Não há outro departamento ativo disponível para o seu perfil.</p>'}`],
+    ['Contexto e confirmação', `<div data-lead-transfer-outcome>${renderLeadTransferOutcome(state)}</div>${field('Contexto para acompanhamento (opcional)', '<textarea name="notes" rows="3" maxlength="500" placeholder="Informe a próxima ação esperada da equipe."></textarea>', 'Registro interno. Não inclua informações clínicas desnecessárias.')}`],
+  ], 'Confirmar encaminhamento', { id: lead.id }));
+}
+
 function flowPreview(state) {
   const items = state.flow.options.map((option, index) => `<li>
     <span class="admin-step">${index + 1}</span>
@@ -648,6 +665,7 @@ const dialogs = {
   user: ['manageUsers', userModal],
   department: ['manageDepartments', departmentModal],
   category: ['manageCategories', categoryModal],
+  'lead-transfer': ['viewLeads', leadTransferModal],
   'flow-preview': ['manageFlow', flowPreview],
   'whatsapp-setup': ['manageSettings', whatsappSetup],
 };

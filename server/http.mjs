@@ -187,6 +187,8 @@ function cleanAction(input) {
       return { type, status: string(input.status, 20, true) };
     case 'updateLead':
       return { type, id: id(input.id), status: string(input.status, 20, true) };
+    case 'reassignLead':
+      return { type, id: id(input.id), departmentId: id(input.departmentId), expectedDepartmentId: id(input.expectedDepartmentId), notes: string(input.notes ?? '', 500) };
     case 'saveUser': {
       const user = input.user;
       if (!user || !Array.isArray(user.departmentIds) || user.departmentIds.length > 50) throw badInput();

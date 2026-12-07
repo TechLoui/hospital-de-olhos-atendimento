@@ -1,7 +1,7 @@
 import { initialState, applyAction, can, currentUser, getVisibleConversations, getVisibleLeads } from './operations.js';
 import { icon, esc, avatar, fmtDate } from './ui.js';
 import { renderInbox, renderOperationModal, renderClosureOutcome, renderTransferOutcome } from './inbox.js';
-import { getAdminLeadResults, renderAdmin, renderAdminModal } from './admin-views.js';
+import { getAdminLeadResults, renderAdmin, renderAdminModal, renderLeadTransferOutcome } from './admin-views.js';
 import { renderDashboard } from './dashboard.js';
 import { discoverProduction, productionClient, watchProductionState } from './production-client.js';
 import { renderAccountProfile, renderLogin, renderPasswordDialog, renderPasswordGate, renderPasswordReset, renderStartup } from './login.js';
@@ -11,9 +11,15 @@ import { prepareMetaBusiness } from './meta-connect.js';
 import { createPageMotion } from './page-identity.js';
 import { createReplyDrafts } from './reply-drafts.js';
 import { processFormIssue } from './processes.js';
+import { createFormEdits, tracksEdits } from './form-edits.js';
 
 const root = document.querySelector('#app');
 const modal = document.querySelector('#modal');
+const discardDialog = document.querySelector('#discard-dialog');
+const formEdits = createFormEdits();
+let editGeneration = 0;
+let leaveRequest;
+let lastEditorFocus;
 const pageMotion = createPageMotion();
 const replyDrafts = createReplyDrafts();
 const iconSheet = new Image();
@@ -126,6 +132,10 @@ const adminFilterNames = {
 const filtersFor = (page) => adminFilters.get(page) ?? {};
 
 function clearAdminSession() {
+  ++editGeneration;
+  leaveRequest = undefined;
+  lastEditorFocus = undefined;
+  if (discardDialog.open) discardDialog.close();
   adminFilters.clear();
   leadDrafts.clear();
   preparedMetaConnection = undefined;
@@ -154,8 +164,14 @@ function locationToView() {
 }
 window.addEventListener('hashchange', () => {
   if (!state || state.mustChangePassword) return;
-  locationToView();
-  render();
+  const requested = location.hash;
+  const previous = '#' + view.page + (view.selected ? '/' + view.selected : '');
+  history.replaceState(null, '', previous);
+  requestLeave(() => {
+    if (modal.open) modal.close();
+    history.replaceState(null, '', requested);
+    locationToView(); render();
+  }, { modalOnly: requested.slice(1).split('/')[0] === view.page });
 });
 window.addEventListener('storage', e => {
   if (e.key === themeKey) {
@@ -178,8 +194,10 @@ function focusConversation() {
   root.querySelector('.conversation-head h2[tabindex="-1"]')?.focus({ preventScroll: true });
 }
 
-function go(page,id,inboxTab) {
+function go(page,id,inboxTab,approved = false) {
   if (!allowed(page)) return;
+  if (!approved) return requestLeave(() => go(page,id,inboxTab,true), { modalOnly: page === view.page });
+  if (modal.open) modal.close();
   const fromMenu = view.menu;
   const changingPage = page !== view.page;
   if (changingPage || id) { view.tab = 'all'; view.query = ''; view.department = ''; }
@@ -194,6 +212,65 @@ function go(page,id,inboxTab) {
   if (changingPage || page !== 'inbox') window.scrollTo({top:0});
 }
 
+function watchForms(container) {
+  for (const form of container.querySelectorAll('form[data-form]')) if (tracksEdits(form)) formEdits.watch(form);
+}
+
+function syncFormEdit(form) {
+  if (!tracksEdits(form)) return;
+  if (formEdits.changed(form)) form.dataset.edited = '';
+  else delete form.dataset.edited;
+}
+
+function workingForms(modalOnly = false) {
+  return [...(modalOnly ? [] : root.querySelectorAll('form[data-form]')),
+    ...(modal.open ? modal.querySelectorAll('form[data-form]') : [])].filter(tracksEdits);
+}
+
+document.addEventListener('focusin', event => {
+  if (tracksEdits(event.target.form)) lastEditorFocus = event.target;
+});
+
+function requestLeave(action, { modalOnly = false } = {}) {
+  if (leaveRequest) return;
+  const forms = workingForms(modalOnly);
+  if (forms.some(form => form.dataset.busy)) { notify('Aguarde a conclusão do salvamento.', true); return; }
+  const dirty = forms.filter(form => form.hasAttribute('data-edited'));
+  if (!dirty.length) { action(); return; }
+  const focus = lastEditorFocus?.isConnected && dirty.some(form => form.contains(lastEditorFocus))
+    ? lastEditorFocus : document.activeElement;
+  leaveRequest = { action, forms: dirty, epoch: sessionEpoch, focus };
+  discardDialog.innerHTML = `<div class="dialog-head"><div><h2 id="discard-title">Descartar alterações?</h2><p>Há alterações que ainda não foram salvas. Você pode voltar ao formulário e continuar de onde parou.</p></div></div><div class="dialog-foot"><button type="button" class="btn btn-secondary" data-action="keep-editing" autofocus>Continuar editando</button><button type="button" class="btn btn-danger" data-action="discard-edits">Descartar alterações</button></div>`;
+  discardDialog.showModal();
+}
+
+function resolveLeave(discard) {
+  const request = leaveRequest;
+  leaveRequest = undefined;
+  if (discardDialog.open) discardDialog.close();
+  if (!request || request.epoch !== sessionEpoch) return;
+  if (discard) {
+    for (const form of request.forms) {
+      if (form.dataset.form === 'lead') leadDrafts.delete(form.elements.id.value);
+      delete form.dataset.edited;
+      formEdits.saved(form);
+    }
+    request.action();
+  } else if (request.focus?.isConnected) request.focus.focus({ preventScroll: true });
+}
+
+discardDialog.addEventListener('cancel', event => { event.preventDefault(); resolveLeave(false); });
+discardDialog.addEventListener('click', event => { if (event.target === discardDialog) resolveLeave(false); });
+modal.addEventListener('cancel', event => {
+  event.preventDefault();
+  requestLeave(() => modal.close(), { modalOnly: true });
+});
+window.addEventListener('beforeunload', event => {
+  if (state && (workingForms().some(form => form.hasAttribute('data-edited')) || leadDrafts.size || replyDrafts.hasAny())) {
+    event.preventDefault(); event.returnValue = '';
+  }
+});
+
 function setMobileMenu(open) {
   view.menu = open;
   render();
@@ -203,7 +280,7 @@ function setMobileMenu(open) {
 }
 
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || event.isComposing || modal.open) return;
+  if (event.key !== 'Escape' || event.isComposing || modal.open || discardDialog.open) return;
   if (view.menu) {
     event.preventDefault();
     setMobileMenu(false);
@@ -286,7 +363,7 @@ function restoreLeadDrafts(container) {
     if (status !== undefined) {
       form.elements.status.value = status;
       form.dataset.edited = '';
-    }
+    } else { formEdits.saved(form); delete form.dataset.edited; }
   }
 }
 
@@ -341,6 +418,9 @@ function render(preserveSearch = false) {
     return;
   }
   const actor = currentUser(state);
+  const editScope = `${editGeneration}:${actor.id}:${actor.role}:${JSON.stringify(actor.departmentIds)}`;
+  const preservedForms = root.dataset.editScope === editScope && root.dataset.section === view.page
+    ? Array.from(root.querySelectorAll('form[data-edited]')) : [];
   const sameDraftActor = replyDrafts.scope(actor.id);
   const previousComposer = root.querySelector('#message');
   if (sameDraftActor && previousComposer) replyDrafts.set(previousComposer.form.elements.id.value, previousComposer.value);
@@ -378,6 +458,13 @@ function render(preserveSearch = false) {
       <footer class="workspace-footer"><span class="workspace-signature">Hospital de Olhos de Rio Verde</span><span class="workspace-timezone">${icon('clock', 14)} Horário de Brasília</span></footer>
     </div>
   </div>`;
+  for (const form of preservedForms) {
+    const next = Array.from(root.querySelectorAll('form[data-form]')).find(candidate => candidate.dataset.form === form.dataset.form
+      && (candidate.elements.id?.value ?? '') === (form.elements.id?.value ?? ''));
+    if (next) next.replaceWith(form);
+  }
+  root.dataset.editScope = editScope;
+  watchForms(root);
   const chat = document.querySelector('#chat-history');
   if (chat) chat.scrollTop = chat.scrollHeight;
   const composer = root.querySelector('#message');
@@ -397,7 +484,7 @@ function render(preserveSearch = false) {
   syncAdminFilterReset();
   const metaButton = root.querySelector('[data-action="meta-connect"]');
   if (metaButton && Date.parse(preparedMetaConnection?.expiresAt) > Date.now()) metaButton.textContent = 'Continuar na Meta';
-  for (const form of root.querySelectorAll('form:has([data-step])')) showWizardStep(form, 0);
+  for (const form of root.querySelectorAll('form:has([data-step])')) if (!preservedForms.includes(form)) showWizardStep(form, 0);
   applyTheme();
   revealContent();
   if (isProduction()) loadSelectedHistory();
@@ -729,7 +816,7 @@ async function setProfilePhoto(data) {
     saveDemoState();
   }
   render();
-  if (modal.open && modal.dataset.view === 'profile') openModal('profile');
+  if (modal.open && modal.dataset.view === 'profile') openModal('profile', undefined, true);
   notify(data ? 'Foto do perfil atualizada.' : 'Foto do perfil removida.');
 }
 
@@ -773,11 +860,14 @@ function updateOperationOutcome(form) {
   if (closure) closure.innerHTML = renderClosureOutcome(state, form.elements.categoryId.value);
   const transfer = form.querySelector('[data-transfer-outcome]');
   if (transfer) transfer.innerHTML = renderTransferOutcome(state, form.elements.departmentId.value);
+  const leadTransfer = form.querySelector('[data-lead-transfer-outcome]');
+  if (leadTransfer) leadTransfer.innerHTML = renderLeadTransferOutcome(state, form.elements.departmentId.value);
 }
 
 for (const type of ['input', 'change']) document.addEventListener(type, event => {
+  if (modal.contains(event.target)) markFormEdited(event.target);
   for (const feedback of event.target.form?.querySelectorAll('[data-process-feedback]') ?? []) feedback.hidden = true;
-  if (type === 'change' && event.target.form?.matches('[data-form="close"],[data-form="transfer"]')) updateOperationOutcome(event.target.form);
+  if (type === 'change' && event.target.form?.matches('[data-form="close"],[data-form="transfer"],[data-form="reassignLead"]')) updateOperationOutcome(event.target.form);
 });
 
 function validateWizard(form) {
@@ -803,13 +893,13 @@ function moveWizard(form, direction) {
   const invalid = direction > 0 && firstInvalid(steps[index]);
   if (invalid) { invalid.reportValidity(); return; }
   if (direction > 0 && !processFeedback(form, steps[index])) return;
-  if (root.contains(form)) form.dataset.edited = '';
   updateOperationOutcome(form);
   showWizardStep(form, next);
   steps[next].querySelector('.wizard-step-title')?.focus();
 }
-function openModal(name,id) {
+function openModal(name,id,approved = false) {
   if (state.mustChangePassword || (isProduction() && name === 'simulate')) return;
+  if (modal.open && !approved) return requestLeave(() => openModal(name,id,true), { modalOnly: true });
   let html;
   if (name === 'profile') {
     const actor = currentUser(state);
@@ -821,6 +911,7 @@ function openModal(name,id) {
   if (!html) return;
   modal.innerHTML = html;
   modal.dataset.view = name;
+  watchForms(modal);
   const wizard = modal.querySelector('form:has([data-step])');
   if (wizard) showWizardStep(wizard, 0);
   const heading = modal.querySelector('h2,h3');
@@ -936,6 +1027,7 @@ document.addEventListener('click', async e => {
   const target = e.target.closest('[data-page],[data-action],[data-step-next],[data-step-prev]');
   if (!target || target.matches('input,select,textarea')) return;
   const {page,action,id,modal: modalName} = target.dataset;
+  if (action === 'keep-editing' || action === 'discard-edits') { resolveLeave(action === 'discard-edits'); return; }
   if (action === 'retry-startup') { await boot(); return; }
   if (action === 'logout') { await signOut(); return; }
   if (action === 'theme-toggle') { cycleTheme(); return; }
@@ -953,16 +1045,18 @@ document.addEventListener('click', async e => {
   }
   const epoch = sessionEpoch;
   try {
-    if (page) { if (modal.open) modal.close(); go(page, undefined, target.dataset.inboxTab); return; }
+    if (page) { go(page, undefined, target.dataset.inboxTab); return; }
     switch (action) {
       case 'menu': setMobileMenu(!view.menu); break;
       case 'modal': openModal(modalName,id); break;
-      case 'close-modal': modal.close(); break;
+      case 'close-modal': requestLeave(() => modal.close(), { modalOnly: true }); break;
       case 'next-conversation': go('inbox', id); break;
       case 'conversation':
-        if (modal.open) modal.close();
-        if (view.page !== 'inbox') go('inbox',id);
-        else { view.selected = id; history.replaceState(null,'','#inbox/' + id); render(); focusConversation(); }
+        requestLeave(() => {
+          if (modal.open) modal.close();
+          if (view.page !== 'inbox') go('inbox',id,undefined,true);
+          else { view.selected = id; history.replaceState(null,'','#inbox/' + id); render(); focusConversation(); }
+        }, { modalOnly: view.page === 'inbox' });
         break;
       case 'inbox-back':
         view.selected = null;
@@ -1041,16 +1135,17 @@ document.addEventListener('click', async e => {
         if (template && list) {
           if (isProduction() && list.children.length >= 10) throw new Error('O menu do WhatsApp aceita até 10 opções.');
           list.append(template.content.cloneNode(true));
-          target.form.dataset.edited = '';
+          syncFormEdit(target.form);
           list.lastElementChild?.querySelector('input:not([type=hidden])')?.focus();
         }
         break;
       }
       case 'remove-flow-option': {
+        const form = target.form;
         const option = target.closest('[data-flow-option]');
         if (option?.parentElement.children.length <= 1) throw new Error('Mantenha ao menos uma opção no menu.');
-        if (target.form) target.form.dataset.edited = '';
         option?.remove();
+        if (form) syncFormEdit(form);
         break;
       }
     }
@@ -1072,7 +1167,8 @@ root.addEventListener('change', e => {
 });
 function markFormEdited(target) {
   const form = target.form;
-  if (['flow', 'settings', 'saveAutomationSettings', 'testClassification', 'draftMessage'].includes(form?.dataset.form)) form.dataset.edited = '';
+  syncFormEdit(form);
+  if (['testClassification', 'draftMessage'].includes(form?.dataset.form)) form.dataset.edited = '';
   if (form?.dataset.form !== 'lead' || target.name !== 'status') return;
   const id = form.elements.id.value;
   if (state.leads.find(lead => lead.id === id)?.status === target.value) {
@@ -1096,7 +1192,7 @@ root.addEventListener('compositionend', e => {
   if (e.target.dataset.adminFilter === 'query') updateAdminFilter(e.target);
   if (e.target.dataset.action === 'inbox-search') { view.query = e.target.value; view.selected = null; render(true); }
 });
-modal.addEventListener('click', e => { if (e.target === modal) modal.close(); });
+modal.addEventListener('click', e => { if (e.target === modal) requestLeave(() => modal.close(), { modalOnly: true }); });
 document.addEventListener('submit', async e => {
   const form = e.target;
   if (form.matches('[data-admin-filter-form]')) { e.preventDefault(); return; }
@@ -1112,6 +1208,7 @@ document.addEventListener('submit', async e => {
   if (isProduction() && (kind === 'simulate' || kind === 'profile')) return;
   if (kind === 'reply' && !replyDrafts.begin(v.id)) return;
   form.dataset.busy = 'true';
+  if (tracksEdits(form)) { form.inert = true; form.setAttribute('aria-busy', 'true'); }
   if (kind === 'reply') setReplyBusy(form, true);
   if (submit) submit.disabled = true;
   if (authForm) {
@@ -1119,6 +1216,7 @@ document.addEventListener('submit', async e => {
       await submitAuthForm(form, v);
     } finally {
       delete form.dataset.busy;
+      form.inert = false; form.removeAttribute('aria-busy');
       if (submit) submit.disabled = false;
     }
     return;
@@ -1158,6 +1256,10 @@ document.addEventListener('submit', async e => {
     flow: async () => { const ids=fd.getAll('optionId'), departments=fd.getAll('optionDepartmentId'); await update({type:'saveFlow',flow:{welcome:v.welcome,afterHours:v.afterHours,fallbackDepartmentId:v.fallbackDepartmentId,options:fd.getAll('optionLabel').map((label,i) => ({id:ids[i],label,departmentId:departments[i]}))}}); return 'Fluxo de pré-atendimento salvo.'; },
     settings: async () => { await update({type:'saveSettings',settings:{...v,capacity:Number(v.capacity),slaMinutes:Number(v.slaMinutes)}}); return 'Preferências salvas.'; },
     lead: async () => { await update({type:'updateLead',id,status:v.status}); return 'Lead atualizado.'; },
+    reassignLead: async () => {
+      await update({type:'reassignLead',id,departmentId:v.departmentId,expectedDepartmentId:v.expectedDepartmentId,notes:v.notes});
+      return 'Lead encaminhado para a equipe de destino.';
+    },
     reviewLeadClassification: async () => { await update({ type: 'reviewLeadClassification', id, topicId: v.topicId }); return 'Classificação confirmada.'; },
     saveLeadConsent: async () => { await update({ type: 'saveLeadConsent', id, allowed: v.allowed === 'true', source: v.source }); return 'Preferência de contato registrada.'; },
     draftMessage: async () => {
@@ -1205,11 +1307,13 @@ document.addEventListener('submit', async e => {
     const message = await actions[kind]();
     if (epoch !== sessionEpoch) return;
     if (['testClassification', 'draftMessage'].includes(kind)) { delete form.dataset.edited; return; }
+    formEdits.saved(form);
+    delete form.dataset.edited;
     if (kind === 'lead' && leadDrafts.get(id) === v.status) leadDrafts.delete(id);
     if (openBefore && modal.contains(form)) modal.close();
     if (switchProfile) {
       clearAdminSession();
-      go(currentUser(state).role === 'agent' ? 'inbox' : 'dashboard');
+      go(currentUser(state).role === 'agent' ? 'inbox' : 'dashboard', undefined, undefined, true);
     }
     else if (followId) go('inbox',followId);
     else render();
@@ -1222,6 +1326,7 @@ document.addEventListener('submit', async e => {
     if (epoch === sessionEpoch && !handleAuthError(error)) showFormError(form, error.message);
   } finally {
     delete form.dataset.busy;
+    form.inert = false; form.removeAttribute('aria-busy');
     if (submit) submit.disabled = false;
     if (kind === 'reply' && epoch === sessionEpoch) {
       replyDrafts.finish(id);

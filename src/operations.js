@@ -311,7 +311,7 @@ function saveDepartment(state, draft, at) {
     fail('Já existe um departamento com este nome.');
   }
   if (previous?.active && !active) {
-    if (departmentDependencies(state, previous.id).length) fail('Antes de desativar, redirecione os atendimentos abertos, atualize os departamentos da equipe e remova os vínculos do pré-atendimento, dos motivos de encerramento e dos assuntos ativos de automação.');
+    if (departmentDependencies(state, previous.id).length) fail('Antes de desativar, redirecione os atendimentos abertos e os leads pendentes, atualize os departamentos da equipe e remova os vínculos do pré-atendimento, dos motivos de encerramento e dos assuntos ativos de automação.');
   }
   const department = { id: previous?.id ?? uid(), name, description, color, active };
   if (previous) state.departments[state.departments.indexOf(previous)] = department;
@@ -388,6 +388,24 @@ function updateLead(state, action, at) {
   record(state, `${lead.name}: lead atualizado para “${labels[action.status]}”.`, at);
 }
 
+function reassignLead(state, action, at) {
+  requirePermission(state, 'viewLeads');
+  const lead = getVisibleLeads(state).find(item => item.id === action.id);
+  if (!lead) fail('Lead indisponível para este perfil.');
+  if (!['new', 'in_progress'].includes(lead.status)) fail('Somente leads pendentes podem ser encaminhados.');
+  if (lead.departmentId !== action.expectedDepartmentId) fail('Este lead mudou de departamento. Atualize a lista antes de tentar novamente.');
+  const department = activeDepartment(state, action.departmentId);
+  if (!department || department.id === lead.departmentId) fail('Selecione outro departamento ativo.');
+  if (!inDepartment(currentUser(state), department.id)) fail('Escolha um departamento sob sua supervisão.');
+  const notes = clean(action.notes);
+  if (notes.length > 500) fail('O contexto do lead pode ter até 500 caracteres.');
+  lead.departmentId = department.id;
+  lead.reassignedAt = at;
+  lead.reassignedBy = state.currentUserId;
+  lead.assignmentNote = notes;
+  record(state, `${lead.name}: lead encaminhado para ${department.name}.`, at);
+}
+
 export function dispatchAvailable(state, { at = new Date().toISOString() } = {}) {
   const next = structuredClone(state);
   dispatchQueue(next, at);
@@ -408,6 +426,7 @@ export function applyAction(state, action, { at = new Date().toISOString(), what
     case 'saveFlow': saveFlow(next, action.flow, at); break;
     case 'saveSettings': saveSettings(next, action.settings, at); break;
     case 'updateLead': updateLead(next, action, at); break;
+    case 'reassignLead': reassignLead(next, action, at); break;
     case 'setPresence': {
       requirePermission(next, 'operate');
       if (!presence.includes(action.status)) fail('Selecione uma disponibilidade válida.');

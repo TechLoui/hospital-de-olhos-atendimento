@@ -486,6 +486,33 @@ test('retiring a department requires reassigning active team members who have no
   assert.equal(state.departments.find(item => item.id === department.id).active, false);
 });
 
+test('concurrent lead routing has one winner and unresolved leads block retirement until redirected', async () => {
+  const db = firestoreFixture();
+  const store = createStore(db);
+  await store.init(bootstrap);
+  await store.act('system', inbound('wamid.lead-routing', { optionId: 'menu-exames' }));
+  const [conversation] = (await store.read(bootstrap.id)).conversations;
+  await store.act(bootstrap.id, { type: 'claim', id: conversation.id });
+  let state = await store.act(bootstrap.id, { type: 'close', id: conversation.id, categoryId: 'interesse-exame' });
+  const [lead] = state.leads;
+  const outboxBefore = db.collectionRows(`${root}/whatsappOutbox`);
+  const results = await Promise.allSettled(['recepcao', 'agendamentos'].map(departmentId => store.act(bootstrap.id, {
+    type: 'reassignLead', id: lead.id, expectedDepartmentId: 'exames', departmentId, notes: 'Contexto interno de teste',
+  })));
+  assert.equal(results.filter(item => item.status === 'fulfilled').length, 1);
+  assert.equal(results.find(item => item.status === 'rejected').reason.status, 409);
+  assert.deepEqual(db.collectionRows(`${root}/whatsappOutbox`), outboxBefore);
+  state = await store.act(bootstrap.id, { type: 'saveDepartment', department: { name: 'Destino de acompanhamento', active: true } });
+  const department = state.departments.find(item => item.name === 'Destino de acompanhamento');
+  const currentLead = state.leads.find(item => item.id === lead.id);
+  await store.act(bootstrap.id, { type: 'reassignLead', id: lead.id, expectedDepartmentId: currentLead.departmentId, departmentId: department.id });
+  await assert.rejects(store.act(bootstrap.id, { type: 'saveDepartment', department: { id: department.id, active: false } }), /leads pendentes/);
+  state = await store.act(bootstrap.id, { type: 'reassignLead', id: lead.id, expectedDepartmentId: department.id, departmentId: 'exames' });
+  assert.equal(state.leads.find(item => item.id === lead.id).status, 'new');
+  state = await store.act(bootstrap.id, { type: 'saveDepartment', department: { id: department.id, active: false } });
+  assert.equal(state.departments.find(item => item.id === department.id).active, false);
+});
+
 test('stores avatar bytes separately, syncs read notifications, and preserves both on a user edit', async () => {
   const db = firestoreFixture();
   const store = createStore(db);

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { applyAction, can, dispatchAvailable, getVisibleConversations, initialState } from '../src/operations.js';
+import { applyAction, can, dispatchAvailable, getVisibleConversations, getVisibleLeads, initialState } from '../src/operations.js';
 import { normalizeInboundMedia } from './whatsapp.mjs';
 import { applyAutomationAction, attachLeadClassification, classifyText, normalizeAutomation } from '../src/automation.js';
 
@@ -13,7 +13,7 @@ const conversationActions = new Set(['claim', 'reply', 'close', 'transfer']);
 const actionPermissions = {
   claim: 'operate', reply: 'operate', close: 'operate', transfer: 'operate', setPresence: 'operate',
   saveUser: 'manageUsers', saveDepartment: 'manageDepartments', saveCategory: 'manageCategories',
-  saveFlow: 'manageFlow', saveSettings: 'manageSettings', updateLead: 'viewLeads',
+  saveFlow: 'manageFlow', saveSettings: 'manageSettings', updateLead: 'viewLeads', reassignLead: 'viewLeads',
 };
 const iso = (timestamp = Date.now()) => new Date(timestamp).toISOString();
 const text = (value) => typeof value === 'string' ? value.trim() : '';
@@ -383,19 +383,20 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
 
   async function actionState(transaction, metadata, actorId, actor, action) {
     const type = action.type;
-    const [team, sectors, reasons, subjects, leadSnapshot, liveSessions] = await Promise.all([
+    const [team, sectors, reasons, subjects, leadSnapshot, liveSessions, departmentLeads] = await Promise.all([
       teamActions.has(type) ? rows(transaction, users) : actor ? [actor] : [],
       rows(transaction, departments),
       ['close', 'saveDepartment', 'saveCategory'].includes(type) ? rows(transaction, categories) : [],
       openActions.has(type) ? rows(transaction, openConversations)
         : type === 'reply' ? transaction.get(conversations.doc(action.id)).then(documentData).then((item) => item ? [item] : []) : [],
-      type === 'updateLead' ? transaction.get(leads.doc(action.id)) : null,
+      ['updateLead', 'reassignLead'].includes(type) ? transaction.get(leads.doc(action.id)) : null,
       openActions.has(type) ? rows(transaction, sessions.where('presenceUntil', '>', iso(clock()))) : [],
+      type === 'saveDepartment' && action.department?.active === false && validId(action.department.id) ? rows(transaction, leads.where('departmentId', '==', action.department.id)) : [],
     ]);
     return {
       ...metadata, currentUserId: actorId, users: team, departments: sectors, categories: reasons,
       onlineUserIds: [...new Set(liveSessions.filter(session => session.expiresAt > iso(clock())).map(session => session.userId))],
-      conversations: subjects.map(preview), leads: leadSnapshot?.exists ? [documentData(leadSnapshot)] : [], audit: [],
+      conversations: subjects.map(preview), leads: leadSnapshot?.exists ? [documentData(leadSnapshot)] : departmentLeads, audit: [],
     };
   }
 
@@ -634,7 +635,7 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
       return actAutomation(actorId, action, { sessionId });
     }
     if (!action || !Object.hasOwn(actionPermissions, action.type)) invalid('Ação indisponível na operação.');
-    if ((conversationActions.has(action.type) || action.type === 'updateLead') && !validId(action.id)) invalid('Identificador inválido.');
+    if ((conversationActions.has(action.type) || ['updateLead', 'reassignLead'].includes(action.type)) && !validId(action.id)) invalid('Identificador inválido.');
     if (action.type === 'saveUser' && (!validId(action.user?.id) || action.user.id === SYSTEM)) invalid('Vincule uma conta de acesso válida.');
     if (action.type === 'saveFlow') validateFlow(action.flow);
 
@@ -650,6 +651,12 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
       const subject = conversationActions.has(action.type)
         ? getVisibleConversations(state).find((item) => item.id === action.id) : null;
       if (conversationActions.has(action.type) && !subject) throw new StoreError('not_found', 404, 'Atendimento indisponível.');
+      if (action.type === 'reassignLead') {
+        const lead = getVisibleLeads(state).find(item => item.id === action.id);
+        if (!lead) throw new StoreError('not_found', 404, 'Lead indisponível.');
+        if (actor.role !== 'admin' && !actor.departmentIds.includes(action.departmentId)) throw new StoreError('forbidden', 403, 'Escolha um departamento sob sua supervisão.');
+        if (lead.departmentId !== action.expectedDepartmentId) throw new StoreError('lead_changed', 409, 'Este lead mudou de departamento. Atualize a lista antes de tentar novamente.');
+      }
       if (action.type === 'saveUser' && !allowCreateWithId) {
         const existing = state.users.find((user) => user.id === action.user.id);
         if (existing && action.user.email !== undefined && text(action.user.email).toLowerCase() !== existing.email) {

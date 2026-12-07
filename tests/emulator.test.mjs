@@ -512,5 +512,19 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
   assert.equal(transferred.messages.at(-1).from, 'system');
   assert.equal(transferred.messages.at(-1).text, 'Contexto da transferência: Confirmar o encaminhamento combinado.');
   assert.equal((await meta.collection('whatsappOutbox').get()).size, jobsBeforeTransfer, 'Internal handover context must not create a patient message.');
+  await action(adminCookie, { type: 'claim', id: transferTicket.id });
+  const closedForLead = await action(adminCookie, { type: 'close', id: transferTicket.id, categoryId: 'interesse-exame' });
+  const leadForRouting = closedForLead.state.leads.find(item => item.conversationId === transferTicket.id);
+  const routing = await Promise.all(['recepcao', 'agendamentos'].map(async departmentId => {
+    const response = await fetch(origin + '/api/actions', { method: 'POST', headers: { Origin: origin, Cookie: adminCookie, 'Content-Type': 'application/json' }, body: JSON.stringify({
+      type: 'reassignLead', id: leadForRouting.id, departmentId, expectedDepartmentId: 'exames', notes: 'Acompanhamento de teste',
+    }) });
+    return response.status;
+  }));
+  assert.deepEqual(routing.sort(), [200, 409]);
+  const routedLead = (await request('/api/state', { cookie: adminCookie })).state.leads.find(item => item.id === leadForRouting.id);
+  assert.equal(routedLead.status, 'new');
+  assert.equal(routedLead.assignmentNote, 'Acompanhamento de teste');
+  assert.equal((await meta.collection('whatsappOutbox').get()).size, jobsBeforeTransfer, 'Lead routing must not send WhatsApp messages.');
   await request('/api/state', { status: 401 });
 });
