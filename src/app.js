@@ -1,5 +1,5 @@
 import { initialState, applyAction, can, currentUser, getVisibleConversations, getVisibleLeads } from './operations.js';
-import { icon, esc, avatar, fmtDate } from './ui.js';
+import { icon, icon3d, esc, avatar, fmtDate } from './ui.js';
 import { renderInbox, renderOperationModal, renderClosureOutcome, renderTransferOutcome } from './inbox.js';
 import { getAdminLeadResults, renderAdmin, renderAdminModal, renderLeadTransferOutcome } from './admin-views.js';
 import { renderDashboard } from './dashboard.js';
@@ -358,8 +358,8 @@ document.addEventListener('keydown', event => {
 function mobileDock(queued) {
   const leadAccess = can(state, 'viewLeads');
   const inMenu = !['dashboard', 'inbox', ...(leadAccess ? ['leads'] : [])].includes(view.page);
-  const item = (page, label, glyph) => `<button type="button" data-page="${page}"${view.page === page ? ' aria-current="page"' : ''}>${icon(glyph, 21)}<span>${label}</span></button>`;
-  return `<nav class="mobile-dock" aria-label="Atalhos principais">${item('dashboard','Início','dashboard')}<button type="button" data-page="inbox" aria-label="Conversas${queued ? `, ${queued} na fila` : ''}"${view.page === 'inbox' ? ' aria-current="page"' : ''}>${icon('inbox', 21)}<span>Conversas</span>${queued ? `<small aria-hidden="true">${queued > 99 ? '99+' : queued}</small>` : ''}</button>${leadAccess ? item('leads','Leads','funnel') : `<button type="button" data-action="modal" data-modal="profile">${icon('user',21)}<span>Conta</span></button>`}<button type="button" class="${inMenu ? 'is-active' : ''}" data-action="menu" aria-label="${inMenu ? `Menu, página atual: ${esc(activePage()?.[1])}` : 'Menu completo'}" aria-controls="sidebar" aria-expanded="${view.menu}">${icon('menu',21)}<span>Menu</span></button></nav>`;
+  const item = (page, label, glyph) => `<button type="button" data-page="${page}"${view.page === page ? ' aria-current="page"' : ''}>${icon3d(glyph, 30)}<span>${label}</span></button>`;
+  return `<nav class="mobile-dock" aria-label="Atalhos principais">${item('dashboard','Início','dashboard')}<button type="button" data-page="inbox" aria-label="Conversas${queued ? `, ${queued} na fila` : ''}"${view.page === 'inbox' ? ' aria-current="page"' : ''}>${icon3d('message', 30, 'inbox')}<span>Conversas</span>${queued ? `<small aria-hidden="true">${queued > 99 ? '99+' : queued}</small>` : ''}</button>${leadAccess ? item('leads','Leads','funnel') : `<button type="button" data-action="modal" data-modal="profile">${icon3d('users',30,'user')}<span>Conta</span></button>`}<button type="button" class="${inMenu ? 'is-active' : ''}" data-action="menu" aria-label="${inMenu ? `Menu, página atual: ${esc(activePage()?.[1])}` : 'Menu completo'}" aria-controls="sidebar" aria-expanded="${view.menu}">${icon('menu',21)}<span>Menu</span></button></nav>`;
 }
 
 document.addEventListener('keydown', event => {
@@ -388,7 +388,7 @@ function sidebar(actor,queued) {
     </button>
     <nav class="side-nav" aria-label="Seções do painel">${groups.map(([label,items]) => {
       const menu = items.filter(item => !item[3] || can(state,item[3]));
-      return menu.length ? `<div class="nav-group"><p>${label}</p>${menu.map(([id,name,symbol]) => `<button class="nav-item ${view.page === id ? 'is-active' : ''}" data-page="${id}" aria-label="${name}" title="${name}" ${view.page === id ? 'aria-current="page"' : ''}>${icon(symbol,18)}<span>${name}</span>${id === 'inbox' && queued ? `<small>${queued}</small>` : ''}</button>`).join('')}</div>` : '';
+      return menu.length ? `<div class="nav-group"><p>${label}</p>${menu.map(([id,name,symbol]) => `<button class="nav-item ${view.page === id ? 'is-active' : ''}" data-page="${id}" aria-label="${name}" title="${name}" ${view.page === id ? 'aria-current="page"' : ''}>${icon3d(symbol,28)}<span>${name}</span>${id === 'inbox' && queued ? `<small>${queued}</small>` : ''}</button>`).join('')}</div>` : '';
     }).join('')}</nav>
     <div class="sidebar-foot">
       <button class="theme-toggle sidebar-theme" type="button" data-action="theme-toggle"></button>

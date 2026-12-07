@@ -529,3 +529,18 @@ html:not([data-theme="dark"]) { --bg: #f2f5f6; --surface-soft: #f5f8f9; }
   .lente-shell .sidebar-theme { min-height: 36px; margin-bottom: 0; }
   .lente-shell .side-profile { min-height: 48px; }
 }
+
+/* The generated transparent atlas is shared by primary navigation and card illustrations. */
+.lente-shell .icon-3d { font-style: normal; vertical-align: middle; }
+.lente-shell .nav-item > .icon-3d { flex: 0 0 auto; color: #dce8ef; }
+.lente-shell .nav-item { padding-block: 8px; }
+.lente-shell .nav-item .icon-3d::before { filter: drop-shadow(0 1px 2px #071c2c30); }
+.lente-shell .nav-item.is-active .icon-3d::before { filter: drop-shadow(0 2px 3px #071c2c3d); }
+.lente-shell .mobile-dock .icon-3d { flex: none; }
+.lente-shell .mobile-dock button > svg { width: 30px; height: 30px; padding: 4px; box-sizing: border-box; }
+.lente-shell .admin-role-art,.lente-shell .admin-row-icon { background: transparent; border: 0; }
+.lente-shell .admin-team-overview dt > span:has(.icon-3d) { background: transparent; }
+.lente-shell .inbox-empty-mark:has(.icon-3d) { background: transparent; border: 0; box-shadow: none; }
+@container (max-width: 450px) {
+  .admin-team-overview .icon-3d { --icon-3d-responsive-size: 29px; }
+}

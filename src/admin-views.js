@@ -1,5 +1,5 @@
 import { can, getMetrics, getVisibleLeads } from './operations.js';
-import { avatar, badge, esc, fmtDate, icon, selectOptions, wizardForm } from './ui.js';
+import { avatar, badge, esc, fmtDate, icon, icon3d, selectOptions, wizardForm } from './ui.js';
 import { renderSectionArt } from './page-identity.js';
 import { departmentDependencies } from './processes.js';
 
@@ -74,7 +74,7 @@ function person(name, detail, photo) {
 
 function emptyState(glyph, title, description = '', action = '') {
   return `<div class="admin-empty empty-state">
-    <span class="admin-empty-art">${icon(glyph, 23)}</span>
+    <span class="admin-empty-art">${icon3d(glyph, 54)}</span>
     <h3>${esc(title)}</h3>
     ${description ? `<p>${esc(description)}</p>` : ''}
     ${action}
@@ -208,7 +208,7 @@ function team(state, { filters }) {
       ['Acessos ativos', state.users.filter(user => user.active).length, 'users'],
       ['Disponíveis agora', available, 'headset'],
       ['Em pausa', state.users.filter(user => user.active && user.status === 'away').length, 'clock'],
-    ].map(([label, value, glyph]) => `<div><dt><span>${icon(glyph, 20)}</span>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>` +
+    ].map(([label, value, glyph]) => `<div><dt><span>${icon3d(glyph, 34)}</span>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>` +
     `<section class="admin-register" aria-label="Usuários cadastrados">
       ${filterToolbar(controls, count)}${filterResults(count, contents)}
     </section>`;
@@ -226,7 +226,7 @@ function permissionCell(allowed, scope) {
 
 function permissions() {
   const cards = Object.values(roles).map(([label, , glyph, description]) => `<section class="admin-role">
-    <div class="admin-role-heading"><span class="admin-role-art">${icon(glyph, 16)}</span><h2>${label}</h2></div>
+    <div class="admin-role-heading"><span class="admin-role-art">${icon3d(glyph === 'inbox' ? 'headset' : glyph, 42)}</span><h2>${label}</h2></div>
     <p>${description}</p>
   </section>`).join('');
   const access = [
@@ -259,7 +259,7 @@ function departments(state, { filters }) {
     const active = state.conversations.filter((item) => item.departmentId === department.id && item.status === 'active').length;
     const queued = state.conversations.filter((item) => item.departmentId === department.id && item.status === 'queued').length;
     return `<li class="admin-department-entry" style="--department-color:${colorValue(department.color)}">
-      <div class="admin-department-top"><span class="admin-department-swatch" aria-hidden="true">${icon('building', 21)}</span>
+      <div class="admin-department-top"><span class="admin-department-swatch" aria-hidden="true">${icon3d('building', 42)}</span>
         <div class="admin-department-title"><h2>${esc(department.name)}</h2>${department.description ? `<p>${esc(department.description)}</p>` : ''}</div>
       </div>
       <div class="admin-department-status">${department.active ? badge('Ativo', 'green') : badge('Inativo', 'gray')}</div>
@@ -331,7 +331,7 @@ function flow(state) {
 
 function categories(state) {
   const rows = state.categories.map((category) => `<li class="admin-category-row">
-    <span class="admin-row-icon">${icon('tag', 17)}</span>
+    <span class="admin-row-icon">${icon3d('check', 37, 'tag')}</span>
     <div><strong>${esc(category.name)}</strong><small>${category.leadDepartmentId
       ? `Encaminha lead para ${esc(departmentName(state, category.leadDepartmentId))}` : 'Classifica o atendimento'}</small></div>
     ${category.active ? badge('Ativo', 'green') : badge('Inativo', 'gray')}

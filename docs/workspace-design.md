@@ -4,6 +4,12 @@ Revisão de 07/12/2026.
 
 O refinamento preserva a logo, as imagens e a paleta azul com taupe. `src/workspace-design.css` reúne os novos ajustes de estrutura, espaçamento, escala de texto e comportamento responsivo.
 
+## Ícones gerados
+
+O atlas transparente `public/brand/icons-3d-v2.png`, já existente, contém nove ilustrações 3D: mensagem, headset, relógio, confirmação, equipe, departamento, fluxo, gráfico e proteção. Agora é aplicado às 13 entradas principais do menu, aos atalhos inferiores, aos acessos rápidos e aos cards de equipe, departamentos e permissões. Seções relacionadas compartilham o mesmo símbolo semântico.
+
+Os controles pequenos de fechar, voltar, enviar e abrir menu preservam os glifos funcionais. Rótulos e nomes acessíveis permanecem independentes das imagens; caso o atlas não carregue, o glifo de reserva continua visível. Esta revisão aplicou a família existente e não gerou novas imagens nem modificou a logo.
+
 ## Desktop
 
 - Menu lateral pode ser recolhido para uma faixa de ícones, com nomes acessíveis e dicas de contexto. A preferência visual é salva localmente.

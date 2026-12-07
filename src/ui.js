@@ -53,10 +53,17 @@ export function icon(name, size = 20) {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] ?? paths.circle}</svg>`;
 }
 const artIcons = new Set(['message', 'headset', 'clock', 'check', 'users', 'building', 'flow', 'chart', 'shield']);
+const artAliases = {
+  dashboard: 'chart', inbox: 'message', 'inbox-tray': 'message', 'message-circle': 'message',
+  funnel: 'flow', leads: 'flow', 'pie-chart': 'chart', user: 'users',
+  'list-checks': 'check', 'check-circle': 'check', tag: 'check',
+  sparkles: 'flow', whatsapp: 'message', sliders: 'shield', timeline: 'clock',
+};
 export function icon3d(name, size = 42, fallback = name) {
   const side = Number.isFinite(size) && size > 0 ? size : 42;
-  if (!artIcons.has(name)) return icon(fallback, Math.round(side * .54));
-  return `<span class="icon-3d icon-3d-${name}" style="--icon-3d-size:${side}px" aria-hidden="true">${icon(fallback, Math.round(side * .54))}</span>`;
+  const art = artAliases[name] ?? name;
+  if (!artIcons.has(art)) return icon(fallback, Math.round(side * .54));
+  return `<i class="icon-3d icon-3d-${art}" style="--icon-3d-size:${side}px" aria-hidden="true">${icon(fallback, Math.round(side * .54))}</i>`;
 }
 export const esc = (val = '') => String(val ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const initials = (name = '') => String(name).trim().split(/\s+/).slice(0,2).map(x => x[0] || '').join('').toUpperCase();

@@ -1,5 +1,5 @@
 import { can, currentUser, getMetrics, getVisibleConversations } from './operations.js';
-import { esc, fmtDate, fmtTime, icon } from './ui.js';
+import { esc, fmtDate, fmtTime, icon, icon3d } from './ui.js';
 import { renderSectionArt } from './page-identity.js';
 
 const number = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
@@ -170,7 +170,7 @@ export function renderDashboard(state, days = 7) {
         <button type="button" class="btn btn-primary" data-page="inbox">${icon('inbox', 16)} Abrir caixa de entrada</button>
       </div>
     </header>
-    ${can(state, 'manageSettings') ? `<nav class="dashboard-quicklinks" aria-label="Acessos rápidos"><button type="button" data-page="team">${icon('users', 15)} Gerenciar equipe</button><button type="button" data-page="flow">${icon('flow', 15)} Ajustar pré-atendimento</button><button type="button" data-page="automation">${icon('sparkles', 15)} Assuntos e automação</button></nav>` : ''}
+    ${can(state, 'manageSettings') ? `<nav class="dashboard-quicklinks" aria-label="Acessos rápidos"><button type="button" data-page="team">${icon3d('users', 34)} Gerenciar equipe</button><button type="button" data-page="flow">${icon3d('flow', 34)} Ajustar pré-atendimento</button><button type="button" data-page="automation">${icon3d('flow', 34, 'sparkles')} Assuntos e automação</button></nav>` : ''}
     ${renderShift(metrics, conversations, now)}
     <div class="dashboard-workload">${renderLedger(metrics, period)}${renderQueues(metrics.departments)}</div>
     ${renderRecent(state, conversations, today)}

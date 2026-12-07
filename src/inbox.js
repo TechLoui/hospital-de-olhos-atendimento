@@ -1,6 +1,6 @@
 
 import { currentUser, getVisibleConversations, can } from './operations.js';
-import { icon, esc, avatar, selectOptions, fmtDate, fmtTime, wizardForm } from './ui.js';
+import { icon, icon3d, esc, avatar, selectOptions, fmtDate, fmtTime, wizardForm } from './ui.js';
 import { renderSectionArt } from './page-identity.js';
 
 const statuses = { active: 'Em atendimento', queued: 'Na fila', closed: 'Encerrado' };
@@ -275,7 +275,7 @@ export function renderInbox(state, view) {
       ${inboxList({ actor, state, view, matches, scoped, tab, selected, departmentName, today })}
       ${selected ? inboxConversation({ state, actor, selected, visible, departmentName, today, yesterday })
         : `<article class="inbox-empty empty-state">
-          <span class="inbox-empty-mark">${icon('inbox-tray', 38)}</span>
+          <span class="inbox-empty-mark">${icon3d('message', 82, 'inbox-tray')}</span>
           <h2>${matches.length ? 'Selecione uma conversa' : 'Sem conversas para exibir'}</h2>
           <p>${matches.length ? 'Abra um contato na lista para consultar o histórico e continuar o atendimento.' : view.query || view.department ? 'Altere a busca ou o departamento para encontrar outros contatos.' : tab === 'queued' ? 'Os próximos contatos aguardando atribuição aparecerão na fila.' : 'As conversas recebidas aparecerão aqui, organizadas por departamento.'}</p>
           ${matches.length ? `<div class="inbox-empty-guide"><span>${icon('message-circle', 17)} Atenda com contexto</span><span>${icon('list-checks', 17)} Registre o resultado ao encerrar</span></div>` : ''}
