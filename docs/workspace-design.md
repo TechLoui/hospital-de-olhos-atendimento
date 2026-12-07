@@ -10,6 +10,7 @@ O refinamento preserva a logo, as imagens e a paleta azul com taupe. `src/worksp
 - Cabeçalho, títulos e ações usam uma hierarquia consistente. Os painéis têm bordas suaves, raios e espaçamentos padronizados.
 - A visão geral adapta seus painéis à largura real do conteúdo, inclusive quando o menu muda de tamanho.
 - A Caixa de entrada usa a altura disponível da área de trabalho, com lista limitada em largura e mais espaço para o histórico.
+- Em telas baixas, o título da página e o rodapé deixam espaço para a conversa. No celular na horizontal, a conversa aberta também pode usar a área completa.
 
 ## Celular e tablet
 

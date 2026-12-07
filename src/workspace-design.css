@@ -20,12 +20,12 @@ body { font-family: Inter, "Segoe UI", sans-serif; font-feature-settings: "cv11"
 .lente-shell .sidebar-foot { flex-shrink: 0; padding: 14px 13px 18px; background: #102b3b20; }
 .lente-shell .side-profile { min-height: 56px; border-radius: 11px; }
 .lente-shell .topbar { position: sticky; top: 0; z-index: 20; min-height: 72px; padding: 14px var(--workspace-gutter); border-bottom: 1px solid var(--border); background: var(--surface); }
-.lente-shell .topbar .icon-button { width: 42px; height: 42px; min-width: 42px; border-radius: 10px; }
+.lente-shell .topbar .icon-button { width: 44px; height: 44px; min-width: 44px; border-radius: 10px; }
 .lente-shell .breadcrumb { min-width: 0; gap: 12px; font-size: .875rem; }
 .lente-shell .breadcrumb strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
 .lente-shell .breadcrumb .crumb-home { color: var(--muted); }
 .lente-shell .top-actions { flex-shrink: 0; gap: 10px; }
-.lente-shell .top-profile { min-height: 42px; border-radius: 10px; }
+.lente-shell .top-profile { min-height: 44px; min-width: 44px; border-radius: 10px; }
 .lente-shell .main-content { width: 100%; max-width: 1640px; margin-inline: auto; padding: 30px var(--workspace-gutter) 28px; }
 .lente-shell .main-content .page-head { align-items: center; gap: 22px; padding-bottom: 24px; margin-bottom: 24px; border-bottom: 1px solid var(--border); }
 .lente-shell .main-content .page-head h1 { font-family: Inter, "Segoe UI", sans-serif; font-size: clamp(1.8rem, 2.4vw, 2.25rem); font-weight: 620; line-height: 1.18; letter-spacing: -.045em; }
@@ -333,6 +333,23 @@ body { font-family: Inter, "Segoe UI", sans-serif; font-feature-settings: "cv11"
   .lente-shell .top-actions { gap: 0; }
   .lente-shell .live-pill { max-width: 65px; font-size: .6875rem; }
   .admin-advanced-filters { grid-template-columns: minmax(0,1fr); }
+}
+@media (max-height: 650px) and (min-width: 761px) {
+  #app[data-section="inbox"] .inbox-page-head,#app[data-section="inbox"] .workspace-footer { display: none; }
+  #app[data-section="inbox"] .main-content { padding-block: 12px; }
+  .lente-shell .conversation-head { min-height: 60px; padding-block: 10px; }
+  .lente-shell .conversation-context { min-height: 32px; padding-block: 5px; }
+  .lente-shell .chat-history { padding: 16px; }
+  .lente-shell .chat-composer { padding-block: 10px; }
+}
+@media (pointer: coarse) and (max-height: 600px) and (max-width: 960px) {
+  #app[data-section="inbox"] .is-conversation-open .main-shell { padding-bottom: 0; }
+  .lente-shell.is-conversation-open .topbar,.lente-shell.is-conversation-open .mobile-dock { display: none; }
+  #app[data-section="inbox"] .is-conversation-open .main-content { padding: 0; }
+  .lente-shell.is-conversation-open .lente-inbox-page .inbox-layout { display: block; border: 0; border-radius: 0; }
+  .lente-shell.is-conversation-open .inbox-list { display: none; }
+  .lente-shell.is-conversation-open .conversation-view { height: 100%; }
+  .lente-shell.is-conversation-open .inbox-back { display: inline-grid; transform: none; min-width: 44px; width: 44px; height: 44px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .lente-shell .sidebar { transition: transform .22s cubic-bezier(.2,.7,.25,1); }
