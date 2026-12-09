@@ -8,6 +8,7 @@ const scenes = {
   departments: ['team-scene', 'departments'],
   flow: ['routing-scene', 'routing'],
   categories: ['workspace-scene', 'classification'],
+  'quick-replies': ['routing-scene', 'conversation'],
   automation: ['routing-scene', 'automation'],
   whatsapp: ['routing-scene', 'channel'],
   settings: ['workspace-scene', 'preferences'],

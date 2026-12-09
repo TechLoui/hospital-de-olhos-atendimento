@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { applyAction, can, dispatchAvailable, getVisibleConversations, getVisibleLeads, initialState } from '../src/operations.js';
 import { normalizeInboundMedia } from './whatsapp.mjs';
 import { applyAutomationAction, attachLeadClassification, classifyText, normalizeAutomation } from '../src/automation.js';
+import { applyQuickReplyAction } from '../src/quick-replies.js';
 
 const DAY = 86_400_000;
 const MAX_PHOTO_BYTES = 512 * 1024;
@@ -631,6 +632,7 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
       return receiveWhatsapp(action);
     }
     const actorRef = profileRef(actorId);
+    if (action?.type === 'saveQuickReply') return actQuickReply(actorId, action, { sessionId });
     if (['saveTopic', 'saveAutomationSettings', 'classifyLead', 'saveCampaign', 'reviewLeadClassification', 'saveLeadConsent'].includes(action?.type)) {
       return actAutomation(actorId, action, { sessionId });
     }
@@ -750,6 +752,20 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
       const next = applyAutomationAction(state, action, { actorId, now: iso(clock()) });
       transaction.update(meta, { automation: next.automation, revision: metadata.revision + 1 });
       writeRows(transaction, leads, state.leads, next.leads);
+      writeRows(transaction, audit, [], next.audit);
+    });
+    return read(actorId, { sessionId });
+  }
+
+  async function actQuickReply(actorId, action, { sessionId } = {}) {
+    await db.runTransaction(async transaction => {
+      const metadata = requireMetadata(await transaction.get(meta));
+      if (sessionId) requireRegistered(await transaction.get(sessionRef(sessionId)), actorId);
+      const actor = requireSession(documentData(await transaction.get(profileRef(actorId))));
+      const sectors = await rows(transaction, departments);
+      const state = { ...metadata, currentUserId: actorId, users: [actor], departments: sectors, audit: [] };
+      const next = applyQuickReplyAction(state, action, { at: iso(clock()) });
+      transaction.update(meta, { quickReplies: next.quickReplies, revision: metadata.revision + 1 });
       writeRows(transaction, audit, [], next.audit);
     });
     return read(actorId, { sessionId });

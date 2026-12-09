@@ -58,6 +58,7 @@ const artAliases = {
   funnel: 'flow', leads: 'flow', 'pie-chart': 'chart', user: 'users',
   'list-checks': 'check', 'check-circle': 'check', tag: 'check',
   sparkles: 'flow', whatsapp: 'message', sliders: 'shield', timeline: 'clock',
+  'message-square': 'message',
 };
 export function icon3d(name, size = 42, fallback = name) {
   const side = Number.isFinite(size) && size > 0 ? size : 42;

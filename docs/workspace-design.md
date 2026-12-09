@@ -32,11 +32,13 @@ São três perfis no mesmo aplicativo, com acesso conferido pelas permissões ex
 
 | Perfil | Abas | Abrangência |
 | --- | --- | --- |
-| Administrador | 13 | Visão geral, Caixa de entrada, Leads, Relatórios, Equipe, Permissões, Departamentos, Pré-atendimento, Encerramentos, Automação, WhatsApp, Preferências e Auditoria. |
+| Administrador | 14 | Visão geral, Caixa de entrada, Leads, Relatórios, Equipe, Permissões, Departamentos, Pré-atendimento, Encerramentos, Mensagens rápidas, Automação, WhatsApp, Preferências e Auditoria. |
 | Supervisor | 4 | Visão geral, Caixa de entrada, Leads e Relatórios, limitados aos departamentos atribuídos. |
 | Atendente | 2 | Visão geral e Caixa de entrada; conversas próprias e fila dos seus departamentos. |
 
 Minha conta e notificações são janelas auxiliares, não abas adicionais. O refinamento não amplia permissões.
+
+Mensagens rápidas é uma área administrativa de cadastro. Supervisores e atendentes usam os textos diretamente na conversa, sem acesso à gestão; consulte `docs/quick-replies.md`.
 
 O menu lateral do administrador separa Atendimento, Equipe, Jornada do contato e Sistema. Grupos sem itens autorizados ficam ausentes nos outros perfis. O cabeçalho indica o grupo e a aba atual; no desktop também mostra o nome e o perfil da conta.
 

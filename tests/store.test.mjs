@@ -1,9 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createStore } from '../server/store.mjs';
+import { conversationQuickReplies } from '../src/quick-replies.js';
 
 const root = 'hospitalOperations/main';
 const bootstrap = { id: 'root-admin', name: 'Admin inicial', email: 'admin@example.com' };
+
+test('quick reply persistence is atomic, audited, scoped, and rejects concurrent duplicate shortcuts', async()=>{
+  const db=firestoreFixture();const store=createStore(db);await store.init(bootstrap);
+  const agent={id:'reply-agent',name:'Atendente',email:'agent@example.com',role:'agent',active:true,status:'offline',capacity:2,departmentIds:['exames']};
+  await store.act(bootstrap.id,{type:'saveUser',user:agent},{allowCreateWithId:true});await store.setPasswordChanged(agent.id);
+  const quickReply={title:'Resultado',shortcut:'resultado',body:'Podemos orientar sobre a retirada do resultado.',departmentIds:['exames'],active:true};
+  const attempts=await Promise.allSettled([store.act(bootstrap.id,{type:'saveQuickReply',quickReply}),store.act(bootstrap.id,{type:'saveQuickReply',quickReply})]);
+  assert.equal(attempts.filter(item=>item.status==='fulfilled').length,1);assert.equal(attempts.filter(item=>item.status==='rejected').length,1);
+  const state=await store.read(bootstrap.id);assert.equal(state.quickReplies.length,1);assert.ok(state.audit.some(item=>item.description.includes('Mensagem rápida criada')));
+  assert.equal(conversationQuickReplies(await store.read(agent.id),'exames').length,1);
+  await assert.rejects(store.act(agent.id,{type:'saveQuickReply',quickReply:{...quickReply,shortcut:'outro'}}),error=>error.status===403);
+  const item=state.quickReplies[0];await store.act(bootstrap.id,{type:'saveQuickReply',quickReply:{...item,active:false}});
+  assert.equal(conversationQuickReplies(await store.read(agent.id),'exames').length,0);
+  assert.equal((await store.read(bootstrap.id)).quickReplies[0].active,false);
+});
 
 // The fixture enforces Firestore's read-before-write rule and commits writes
 // together. No Firebase credentials or external calls are needed.

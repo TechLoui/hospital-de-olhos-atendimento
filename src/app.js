@@ -14,6 +14,8 @@ import { processFormIssue } from './processes.js';
 import { createFormEdits, tracksEdits } from './form-edits.js';
 import { collectNotifications } from './notifications.js';
 import { createSectionNavigation } from './section-navigation.js';
+import { applyQuickReplyAction, conversationQuickReplies, quickReplyItems } from './quick-replies.js';
+import { renderQuickReplyAdmin, renderQuickReplyModal, quickReplyResults } from './quick-reply-views.js';
 
 const root = document.querySelector('#app');
 const modal = document.querySelector('#modal');
@@ -166,7 +168,7 @@ function clearAdminSession() {
 const groups = [
   ['Atendimento', [['dashboard','Visão geral','dashboard'],['inbox','Caixa de entrada','inbox-tray'],['leads','Leads','funnel','viewLeads'],['reports','Relatórios','pie-chart','viewReports']]],
   ['Equipe', [['team','Equipe e usuários','users','manageUsers'],['roles','Permissões','shield','manageUsers'],['departments','Departamentos','building','manageDepartments']]],
-  ['Jornada do contato', [['flow','Pré-atendimento','flow','manageFlow'],['categories','Encerramentos','list-checks','manageCategories']]],
+  ['Jornada do contato', [['flow','Pré-atendimento','flow','manageFlow'],['categories','Encerramentos','list-checks','manageCategories'],['quick-replies','Mensagens rápidas','message-square','manageSettings']]],
   ['Sistema', [['automation','Automação e IA','sparkles','manageSettings'],['whatsapp','WhatsApp Business','whatsapp','manageSettings'],['settings','Preferências','sliders','manageSettings'],['audit','Auditoria','timeline','viewAudit']]]
 ];
 const roleText = {admin:'Administração',supervisor:'Supervisão',agent:'Atendimento'};
@@ -343,6 +345,44 @@ function fitComposer(field = root.querySelector('#message')) {
   field.style.overflowY = field.scrollHeight > limit ? 'auto' : 'hidden';
 }
 
+function quickReplyConversation() {
+  const composer = root.querySelector('#message');
+  return composer && getVisibleConversations(state).find(item => item.id === composer.form.elements.id.value && item.status === 'active');
+}
+
+function fillQuickReplies(query = '') {
+  const conversation = quickReplyConversation();
+  const list = root.querySelector('.quick-reply-results');
+  if (conversation && list) list.innerHTML = quickReplyResults(state, conversation.departmentId, query);
+}
+
+function showQuickReplies(open, { query = '', focusSearch = false, restoreFocus = false } = {}) {
+  const panel = root.querySelector('#quick-reply-picker');
+  if (!panel) return;
+  panel.hidden = !open;
+  root.querySelector('[data-action="quick-replies"]')?.setAttribute('aria-expanded', String(open));
+  if (open) {
+    const search = panel.querySelector('[data-quick-reply-search]');
+    search.value = query; fillQuickReplies(query);
+    if (focusSearch) search.focus({ preventScroll: true });
+  } else if (restoreFocus) root.querySelector('#message')?.focus({ preventScroll: true });
+}
+
+function insertQuickReply(id) {
+  const conversation = quickReplyConversation();
+  if (!conversation) return;
+  const item = conversationQuickReplies(state, conversation.departmentId).find(row => row.id === id);
+  const field = root.querySelector('#message');
+  if (!item || !field || field.form.dataset.busy) { notify('Esta mensagem não está disponível para este atendimento.', true); return; }
+  const command = /^\/[a-z0-9_-]*$/i.test(field.value);
+  const start = command ? 0 : field.selectionStart;
+  const end = command ? field.value.length : field.selectionEnd;
+  if (field.value.length - (end - start) + item.body.length > 2000) { notify('O texto completo ultrapassa 2.000 caracteres. Ajuste o rascunho antes de inserir.', true); return; }
+  field.setRangeText(item.body, start, end, 'end');
+  replyDrafts.set(conversation.id, field.value); fitComposer(field);
+  showQuickReplies(false); field.focus({ preventScroll: true });
+}
+
 function syncNavigation() {
   const shell = root.querySelector('.lente-shell');
   if (!shell) return;
@@ -367,6 +407,7 @@ function updateViewportHeight() {
   const viewport = window.visualViewport;
   const height = viewport && (!viewport.scale || viewport.scale === 1) ? viewport.height : window.innerHeight;
   if (Number.isFinite(height) && height > 0) document.documentElement.style.setProperty('--app-viewport-height', `${Math.round(height)}px`);
+  root.classList.toggle('has-short-viewport', Number.isFinite(height) && height < 420);
   const top = viewport && (!viewport.scale || viewport.scale === 1) ? viewport.offsetTop : 0;
   document.documentElement.style.setProperty('--app-viewport-top', `${Math.max(0, Math.round(top || 0))}px`);
   fitComposer();
@@ -407,6 +448,8 @@ document.addEventListener('keydown', event => {
   if (view.menu) {
     event.preventDefault();
     setMobileMenu(false);
+  } else if (root.querySelector('#quick-reply-picker:not([hidden])')) {
+    event.preventDefault(); showQuickReplies(false, { restoreFocus: true });
   } else if (root.querySelector('.conversation-overflow[open]')) {
     event.preventDefault();
     const menu = root.querySelector('.conversation-overflow[open]');
@@ -463,6 +506,7 @@ function setConnection(value) {
 }
 
 function renderAdminPage() {
+  if (view.page === 'quick-replies') return renderQuickReplyAdmin(state);
   if (view.page === 'automation') return renderAutomation({ state, view });
   return renderAdmin(view.page, state, { reportDays: view.reportDays, filters: filtersFor(view.page) });
 }
@@ -586,6 +630,10 @@ function render(preserveSearch = false) {
     ? Array.from(root.querySelectorAll('form[data-edited]')) : [];
   const sameDraftActor = replyDrafts.scope(actor.id);
   const previousComposer = root.querySelector('#message');
+  const previousPicker = root.querySelector('#quick-reply-picker');
+  const pickerState = previousPicker && !previousPicker.hidden ? { conversationId: previousComposer?.form.elements.id.value,
+    query: previousPicker.querySelector('[data-quick-reply-search]').value,
+    focused: document.activeElement?.matches('[data-quick-reply-search]'), scroll: previousPicker.querySelector('.quick-reply-results').scrollTop } : null;
   if (sameDraftActor && previousComposer) replyDrafts.set(previousComposer.form.elements.id.value, previousComposer.value);
   replyDrafts.retain(getVisibleConversations(state).filter(conversation => conversation.status === 'active'
     && (actor.role !== 'agent' || conversation.agentId === actor.id)).map(conversation => conversation.id));
@@ -647,6 +695,10 @@ function render(preserveSearch = false) {
     composer.value = replyDrafts.get(id);
     fitComposer(composer);
     if (replyDrafts.isSending(id)) setReplyBusy(composer.form, true);
+    if (sameDraftActor && pickerState?.conversationId === id) {
+      showQuickReplies(true, { query: pickerState.query, focusSearch: pickerState.focused });
+      root.querySelector('.quick-reply-results').scrollTop = pickerState.scroll;
+    }
   }
   if (preserveSearch) {
     const input = root.querySelector('[data-action="inbox-search"]');
@@ -904,7 +956,8 @@ function saveDemoState() {
 
 async function update(action) {
   if (isProduction()) return syncProduction(() => productionClient.applyAction(action));
-  state = ['saveTopic', 'saveAutomationSettings', 'classifyLead', 'saveCampaign', 'reviewLeadClassification', 'saveLeadConsent'].includes(action.type)
+  if (action.type === 'saveQuickReply') state = applyQuickReplyAction(state, action);
+  else state = ['saveTopic', 'saveAutomationSettings', 'classifyLead', 'saveCampaign', 'reviewLeadClassification', 'saveLeadConsent'].includes(action.type)
     ? applyAutomationAction(state, action) : applyAction(state, action);
   if (action.type === 'switchUser') {
     profileId = state.currentUserId;
@@ -1065,7 +1118,7 @@ function openModal(name,id,approved = false) {
   }
   else if (isProduction() && name === 'password-change') html = renderPasswordDialog();
   else if (name === 'notifications') html = renderNotifications();
-  else html = renderOperationModal(name,state,id) || renderAdminModal(name,state,id) || renderAutomationModal({ name, id, state, view });
+  else html = (name === 'quick-reply' ? renderQuickReplyModal(state,id) : '') || renderOperationModal(name,state,id) || renderAdminModal(name,state,id) || renderAutomationModal({ name, id, state, view });
   if (!html) return;
   modal.innerHTML = html;
   modal.dataset.view = name;
@@ -1205,6 +1258,18 @@ document.addEventListener('click', async e => {
   try {
     if (page) { go(page, undefined, target.dataset.inboxTab); return; }
     switch (action) {
+      case 'quick-replies': showQuickReplies(root.querySelector('#quick-reply-picker').hidden, { focusSearch: !compactNavigation.matches }); break;
+      case 'close-quick-replies': showQuickReplies(false, { restoreFocus: true }); break;
+      case 'insert-quick-reply': insertQuickReply(id); break;
+      case 'toggle-quick-reply': {
+        if (!can(state, 'manageSettings')) break;
+        const item = quickReplyItems(state).find(row => row.id === id);
+        if (!item) break;
+        target.disabled = true;
+        try { await update({ type: 'saveQuickReply', quickReply: { ...item, active: !item.active } }); render(); notify(item.active ? 'Mensagem pausada.' : 'Mensagem ativada.'); }
+        finally { target.disabled = false; }
+        break;
+      }
       case 'page-section': sectionNavigation.navigate(target.dataset.sectionTarget); break;
       case 'department-queue':
         if (can(state, 'manageDepartments') && state.departments.some(department => department.id === id)) {
@@ -1403,20 +1468,50 @@ function markFormEdited(target) {
   }
 }
 root.addEventListener('input', e => {
+  if (e.target.matches('[data-quick-reply-search]')) { if (!e.isComposing) fillQuickReplies(e.target.value); return; }
   if (e.target.dataset.adminFilter) {
     if (!e.isComposing) updateAdminFilter(e.target);
     return;
   }
   markFormEdited(e.target);
-  if (e.target.id === 'message') { replyDrafts.set(e.target.form.elements.id.value, e.target.value); fitComposer(e.target); }
+  if (e.target.id === 'message') {
+    replyDrafts.set(e.target.form.elements.id.value, e.target.value); fitComposer(e.target);
+    if (!e.isComposing && /^\/[a-z0-9_-]*$/i.test(e.target.value)) showQuickReplies(true, { query: e.target.value.slice(1) });
+    else showQuickReplies(false);
+  }
   if (e.target.dataset.action === 'inbox-search' && !e.isComposing) { view.query = e.target.value; view.selected = null; render(true); }
 });
 root.addEventListener('keydown', event => {
+  if (!root.querySelector('#quick-reply-picker')?.hidden && root.querySelector('#quick-reply-picker')) {
+    const choices = [...root.querySelectorAll('.quick-reply-choice')];
+    if (event.target.matches('[data-quick-reply-search]') && event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      if (choices.length === 1) insertQuickReply(choices[0].dataset.id);
+      else choices[0]?.focus();
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      const index = choices.indexOf(document.activeElement);
+      const next = event.key === 'ArrowDown' ? index + 1 : index < 0 ? choices.length - 1 : index - 1;
+      if (choices.length) { event.preventDefault(); choices[(next + choices.length) % choices.length].focus(); return; }
+    }
+    // Enter while choosing a shortcut never sends the command to a patient.
+    if (event.target.id === 'message' && event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      if (choices.length === 1) insertQuickReply(choices[0].dataset.id);
+      else if (choices.length) choices[0].focus();
+      return;
+    }
+  }
   if (event.target.id !== 'message' || event.key !== 'Enter' || event.shiftKey || event.isComposing || compactNavigation.matches) return;
   event.preventDefault();
   if (!event.target.form.dataset.busy) event.target.form.requestSubmit();
 });
+document.addEventListener('pointerdown', event => {
+  if (root.querySelector('#quick-reply-picker:not([hidden])') && !event.target.closest('.quick-reply-anchor')) showQuickReplies(false);
+});
 root.addEventListener('compositionend', e => {
+  if (e.target.matches('[data-quick-reply-search]')) fillQuickReplies(e.target.value);
   if (e.target.dataset.adminFilter === 'query') updateAdminFilter(e.target);
   if (e.target.dataset.action === 'inbox-search') { view.query = e.target.value; view.selected = null; render(true); }
 });
@@ -1454,6 +1549,10 @@ document.addEventListener('submit', async e => {
   const epoch = sessionEpoch;
   let followId, switchProfile = false;
   const actions = {
+    quickReply: async () => {
+      await update({ type: 'saveQuickReply', quickReply: { id: id || undefined, title: v.title, shortcut: v.shortcut, body: v.body, departmentIds: fd.getAll('departmentIds'), active: v.active === 'true' } });
+      return 'Mensagem rápida salva.';
+    },
     simulate: async () => {
       const digits = value => String(value ?? '').replace(/\D/g,'');
       const existing = state.conversations.find(c => c.status !== 'closed' && digits(c.phone) === digits(v.phone));

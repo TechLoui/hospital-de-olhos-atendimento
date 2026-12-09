@@ -5,6 +5,7 @@ import { extname, resolve, sep } from 'node:path';
 import { can, currentUser, getVisibleConversations, getVisibleLeads } from '../src/operations.js';
 import { HttpError, normalizeEmail, sessionMs } from './accounts.mjs';
 import { normalizeAutomation } from '../src/automation.js';
+import { visibleQuickReplies } from '../src/quick-replies.js';
 
 const contentTypes = {
   '.html': 'text/html; charset=utf-8',
@@ -111,6 +112,7 @@ function userFacingState(state, whatsappConfigured) {
     audit: can(state, 'viewAudit') ? state.audit : [],
     flow: can(state, 'manageFlow') ? state.flow : { options: [] },
     settings: state.settings,
+    quickReplies: visibleQuickReplies(state),
     whatsapp: { configured: whatsappConfigured, connected: Boolean(whatsappConfigured && state.whatsappLastInboundAt), mode: state.whatsappChannel?.mode ?? 'active' },
     automation: can(state, 'manageSettings') ? normalizeAutomation(state.automation) : { topics: normalizeAutomation(state.automation).topics.filter(topic => actor.departmentIds.includes(topic.departmentId)), campaigns: [], settings: {} },
   };
@@ -169,6 +171,12 @@ function cleanAction(input) {
     case 'saveAutomationSettings':
     case 'saveCampaign':
       return { type, ...(type === 'saveTopic' ? { topic: input.topic } : type === 'saveCampaign' ? { campaign: input.campaign } : { settings: input.settings }) };
+    case 'saveQuickReply': {
+      const item = input.quickReply;
+      if (!item || !Array.isArray(item.departmentIds) || item.departmentIds.length > 50) throw badInput();
+      return { type, quickReply: { id: optionalId(item.id), title: string(item.title, 80, true), shortcut: string(item.shortcut, 33, true),
+        body: string(item.body, 2000, true), active: boolean(item.active), departmentIds: item.departmentIds.map(id) } };
+    }
     case 'classifyLead':
       return { type, id: id(input.id) };
     case 'reviewLeadClassification':
