@@ -295,7 +295,7 @@ test('Firebase emulators exercise signed intake, concurrent sessions, queue capa
 
   await action(first.cookie, { type: 'reply', id: firstTicket.id, text: 'Como podemos ajudar?' });
   const reply = await waitForSend(({ kind, to }) => kind === 'text' && to === phoneOne);
-  assert.equal(reply.content, 'Como podemos ajudar?');
+  assert.equal(reply.content, `*Atendente primeiro - ${departmentName}*\n\nComo podemos ajudar?`);
   await send(webhookBody(null, undefined, [{
     id: reply.id, recipient_id: phoneOne, status: 'delivered', timestamp, biz_opaque_callback_data: reply.callbackData,
   }]));

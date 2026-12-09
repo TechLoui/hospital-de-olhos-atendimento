@@ -3,6 +3,7 @@ import { currentUser, getVisibleConversations, can } from './operations.js';
 import { icon, icon3d, esc, avatar, selectOptions, fmtDate, fmtTime, wizardForm } from './ui.js';
 import { renderSectionArt } from './page-identity.js';
 import { renderQuickReplyPicker } from './quick-reply-views.js';
+import { messageSignature } from './message-signature.js';
 
 const statuses = { active: 'Em atendimento', queued: 'Na fila', closed: 'Encerrado' };
 const tabs = [['all', 'Todos'], ['queued', 'Fila'], ['active', 'Em curso'], ['closed', 'Encerrados']];
@@ -175,7 +176,7 @@ function chatMessages(conversation, today, yesterday) {
     const attachment = attachmentContent(conversation, message);
     return `${dateSeparator}<div class="chat-row chat-${outgoing ? 'agent' : 'patient'}">
       <div class="chat-bubble">${attachment ? `<span class="sr-only">Contato: </span>${attachment}`
-        : `<p><span class="sr-only">${outgoing ? 'Equipe: ' : 'Contato: '}</span>${esc(message.text)}</p>`}
+        : `${outgoing && message.signature?.label ? `<strong class="chat-message-signature">${esc(message.signature.label)}</strong>` : ''}<p><span class="sr-only">${outgoing ? 'Equipe: ' : 'Contato: '}</span>${esc(message.text)}</p>`}
         <div class="chat-meta">
           <time datetime="${esc(message.at)}">${fmtTime(message.at)}</time>
           ${delivery ? `<span class="chat-delivery" data-delivery="${esc(message.deliveryStatus)}" title="${esc(delivery[1])}">
@@ -250,7 +251,7 @@ function inboxConversation({ state, actor, selected, visible, departmentName, to
     ${canReply ? `<form class="chat-composer" data-form="reply">
       <input type="hidden" name="id" value="${esc(selected.id)}"><label class="sr-only" for="message">Mensagem</label>
       ${renderQuickReplyPicker(state, selected.departmentId)}
-      <textarea id="message" name="text" rows="1" required maxlength="2000" autocomplete="off" placeholder="Mensagem" aria-label="Mensagem"></textarea>
+      <div class="composer-message-stack"><span class="reply-signature-preview" title="Identificação adicionada automaticamente ao enviar">${esc(messageSignature(actor, state.departments.find(item => item.id === selected.departmentId)).label)}</span><textarea id="message" name="text" rows="1" required maxlength="2000" autocomplete="off" placeholder="Mensagem" aria-label="Mensagem"></textarea></div>
       <button type="submit" class="btn btn-primary" aria-label="Enviar mensagem">${icon('send', 18)}<span>Enviar</span></button>
     </form>` : `<div class="chat-readonly${selected.status === 'closed' ? ' chat-readonly-closed' : ''}">${icon(observe || ownerBlocked ? 'lock' : noticeIcon, 17)}<span>${selected.status === 'closed' ? 'Atendimento encerrado. O histórico permanece disponível.' : observe ? 'Canal em observação. As mensagens recebidas ficam visíveis; o envio está desabilitado.' : ownerBlocked ? 'Esta conversa está sob controle de outro provedor. O envio está bloqueado.' : notice}</span>${mayClaim ? `<button type="button" class="btn btn-primary mobile-claim" data-action="claim" data-id="${esc(selected.id)}">Assumir atendimento</button>` : ''}${selected.status === 'closed' ? next
       ? `<button type="button" class="btn btn-primary" data-action="next-conversation" data-id="${esc(next.id)}">Próximo atendimento</button>`

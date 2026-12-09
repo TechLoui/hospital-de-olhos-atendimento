@@ -1,4 +1,5 @@
 import { departmentDependencies, lastCategoryError, userDepartmentError } from './processes.js';
+import { messageSignature } from './message-signature.js';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -206,7 +207,8 @@ function reply(state, action, at) {
   const conversation = findConversation(state, action.id, 'active');
   const text = clean(action.text);
   if (!text) fail('Escreva a mensagem antes de enviar.');
-  conversation.messages.push({ text, from: 'agent', at });
+  const signature = messageSignature(currentUser(state), state.departments.find(item => item.id === conversation.departmentId));
+  conversation.messages.push({ text, from: 'agent', at, signature });
   conversation.firstResponseAt ??= at;
 }
 

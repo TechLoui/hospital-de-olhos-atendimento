@@ -32,6 +32,9 @@
 .quick-reply-choice small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: .8125rem; line-height: 1.6; color: var(--muted); }
 .quick-reply-hint { margin: 0; padding: 11px 15px; flex-shrink: 0; border-top: 1px solid var(--border); color: var(--muted); font-size: .75rem; line-height: 1.5; }
 .quick-reply-no-results { padding: 20px 13px; color: var(--muted); font-size: .875rem; line-height: 1.65; }
+.composer-message-stack { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 5px; }
+.reply-signature-preview { padding-inline: 13px; color: var(--muted); font-size: .75rem; font-weight: 550; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-message-signature { display: block; margin-bottom: 9px; font-size: inherit; font-weight: 650; line-height: 1.5; overflow-wrap: anywhere; }
 .has-short-viewport .quick-reply-picker { max-height: calc(var(--app-viewport-height,100dvh) - 64px); }
 .has-short-viewport .quick-reply-hint { display: none; }
 .has-short-viewport .quick-reply-picker > header { padding-block: 3px; }

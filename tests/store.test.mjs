@@ -409,7 +409,11 @@ test('deduplicates inbound webhooks, retains the intake message, and links repli
     assert.equal(last.deliveryStatus, 'pending');
     assert.equal(job.messageId, last.id);
     assert.equal(job.conversationId, conversation.id);
-    assert.equal(job.body, 'Vamos agendar.');
+    assert.equal(job.body, '*Admin inicial - Exames*\n\nVamos agendar.');
+    assert.equal(last.text, 'Vamos agendar.');
+    assert.equal(last.signature.userId, bootstrap.id);
+    assert.equal(last.signature.departmentId, 'exames');
+    assert.equal(last.signature.label, 'Admin inicial - Exames');
     assert.ok(revisions.every((revision, index) => !index || revisions[index - 1] < revision));
   } finally {
     unsubscribe();

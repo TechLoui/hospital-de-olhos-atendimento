@@ -4,6 +4,7 @@ import { applyAction, can, dispatchAvailable, getVisibleConversations, getVisibl
 import { normalizeInboundMedia } from './whatsapp.mjs';
 import { applyAutomationAction, attachLeadClassification, classifyText, normalizeAutomation } from '../src/automation.js';
 import { applyQuickReplyAction } from '../src/quick-replies.js';
+import { signedWhatsAppText } from '../src/message-signature.js';
 
 const DAY = 86_400_000;
 const MAX_PHOTO_BYTES = 512 * 1024;
@@ -681,9 +682,11 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
       if (action.type === 'reply') {
         const outboxRef = outbox.doc(randomUUID());
         const message = next.conversations.find((item) => item.id === action.id).messages.at(-1);
+        const body = signedWhatsAppText(message);
+        if (Array.from(body).length > 4096) invalid('A mensagem com identificação pode ter até 4096 caracteres.');
         message.outboxId = outboxRef.id;
         message.deliveryStatus = 'pending';
-        transaction.create(outboxRef, outboxData('text', subject.recipient, message.text, at, {
+        transaction.create(outboxRef, outboxData('text', subject.recipient, body, at, {
           conversationId: subject.id,
           messageId: String((subject.messageCount ?? 0) + 1),
           ...channelFields(metadata), ...(subject.phone && { phone: subject.phone }),
