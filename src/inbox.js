@@ -1,7 +1,7 @@
 
 import { currentUser, getVisibleConversations, can } from './operations.js';
 import { icon, icon3d, esc, avatar, selectOptions, fmtDate, fmtTime, wizardForm } from './ui.js';
-import { renderSectionArt } from './page-identity.js';
+import { departmentMark, sectionMark, visualMark } from './page-identity.js';
 import { renderQuickReplyPicker } from './quick-reply-views.js';
 import { messageSignature } from './message-signature.js';
 
@@ -55,11 +55,12 @@ function entryTime(value, today) {
   return Number.isNaN(time.valueOf()) ? '—' : dayKey.format(time) === today ? fmtTime(value) : compactDate.format(time);
 }
 
-function listItem(conversation, selected, department, tab, today) {
+function listItem(conversation, selected, department, tab, today, personalKind) {
   const at = tab === 'queued' ? conversation.queuedAt ?? conversation.createdAt : latestAt(conversation);
   const status = statuses[conversation.status] ?? '';
   const message = latestMessage(conversation);
   const attention = message?.from === 'agent' && deliveryGuidance(message.deliveryStatus);
+  const personalLabel = personalKind === 'assignment' ? 'Para você' : 'Nova mensagem';
   return `<li>
     <button type="button" class="conversation-item${conversation.id === selected?.id ? ' selected' : ''}"
       data-action="conversation" data-id="${esc(conversation.id)}" data-status="${esc(conversation.status)}"
@@ -68,11 +69,12 @@ function listItem(conversation, selected, department, tab, today) {
       <span class="conversation-line">
         <span class="inbox-contact-top">
           <strong>${esc(conversation.name)}</strong>
+          ${personalKind ? `<span class="inbox-personal-dot" data-kind="${personalKind}" title="${personalLabel}"><span class="sr-only">${personalLabel}</span></span>` : ''}
           <time datetime="${esc(at)}" title="${esc(fmtDate(at))}">${esc(entryTime(at, today))}</time>
         </span>
         <small>${esc(latestText(conversation))}</small>
         <span class="inbox-contact-meta">
-          <span class="mini-dept">${esc(department)}</span>
+          <span class="mini-dept">${esc(department?.name ?? 'Sem departamento')}</span>
           ${attention ? `<span class="inbox-send-attention">${icon('info', 12)}${esc(deliveryLabels[message.deliveryStatus]?.[1])}</span>` : ''}
           ${tab === 'all' && status ? `<span class="inbox-row-status"><i></i>${esc(status)}</span>` : ''}
         </span>
@@ -81,28 +83,34 @@ function listItem(conversation, selected, department, tab, today) {
   </li>`;
 }
 
-function inboxList({ actor, state, view, matches, scoped, tab, selected, departmentName, today }) {
+function inboxList({ actor, state, view, matches, scoped, tab, selected, departmentById, today, unread, personal }) {
   const counts = { all: scoped.length, queued: 0, active: 0, closed: 0 };
   for (const item of scoped) if (Object.hasOwn(statuses, item.status)) counts[item.status]++;
   const departments = state.departments.filter((department) =>
     actor?.role === 'admin' || actor?.departmentIds.includes(department.id));
+  const allDepartments = { id: '', name: 'Todos os departamentos' };
+  const options = [allDepartments, ...departments];
+  const activeDepartment = departments.find(department => department.id === view.department) ?? allDepartments;
+  const departmentIcon = (department) => department.id ? departmentMark(department, 17) : visualMark('building', 'blue', 17);
+  const departmentLabel = `Filtrar por departamento · ${activeDepartment.name}`;
+  const departmentControl = `data-action="inbox-filters" aria-haspopup="listbox" aria-controls="inbox-department-options" aria-expanded="${Boolean(view.inboxFilters)}" aria-label="${esc(departmentLabel)}"`;
   const filtersActive = Boolean(view.query?.trim() || view.department);
   const emptyMessage = filtersActive ? 'Altere a busca ou o departamento para ver mais conversas.' :
     tab === 'queued' ? 'As conversas que aguardam atribuição aparecem aqui.' : 'As conversas disponíveis para o seu perfil aparecem aqui.';
   return `<aside class="inbox-list" aria-labelledby="inbox-conversations-title">
     <div class="inbox-list-head">
       <button type="button" class="icon-button inbox-menu-trigger" data-action="menu" aria-controls="sidebar" aria-expanded="false" aria-label="Abrir menu">${icon('menu', 22)}</button>
-      <h2 id="inbox-conversations-title" tabindex="-1">Conversas</h2>
+      <div class="inbox-list-title">${sectionMark('inbox',19)}<h2 id="inbox-conversations-title" tabindex="-1">Conversas</h2></div>
       <span class="inbox-results-count" role="status">
         <span aria-hidden="true">${count.format(matches.length)}</span><span class="sr-only">${conversationCount(matches.length)}</span>
       </span>
-      <div class="inbox-mobile-tools"><button type="button" class="icon-button" data-action="modal" data-modal="notifications" aria-label="Ver notificações">${icon('bell', 21)}</button><button type="button" class="inbox-account" data-action="modal" data-modal="profile" aria-label="Minha conta: ${esc(actor.name)}">${avatar(actor.name, 34, actor.avatarUrl)}</button></div>
+      <div class="inbox-mobile-tools"><button type="button" class="icon-button notification" data-action="modal" data-modal="notifications" aria-label="${unread ? `Ver notificações, ${unread} não lidas` : 'Ver notificações'}">${icon('bell', 21)}${unread ? `<small class="header-unread" aria-hidden="true">${unread > 9 ? '9+' : unread}</small>` : ''}</button><button type="button" class="inbox-account" data-action="modal" data-modal="profile" aria-label="Minha conta: ${esc(actor.name)}">${avatar(actor.name, 34, actor.avatarUrl)}</button></div>
     </div>
     <div class="inbox-filters">
       <div class="inbox-search-row">
       <label class="search-box">${icon('search', 17)}<input data-action="inbox-search" aria-label="Buscar conversa" type="search"
         autocomplete="off" placeholder="Nome, telefone ou mensagem" value="${esc(view.query ?? '')}"></label>
-      <button type="button" class="inbox-filter-toggle icon-button${view.department ? ' has-filter' : ''}" data-action="inbox-filters" aria-controls="inbox-department-panel" aria-expanded="${Boolean(view.inboxFilters)}" aria-label="${view.department ? 'Alterar filtro de departamento' : 'Filtrar por departamento'}">${icon('sliders', 20)}${view.department ? '<i aria-hidden="true"></i>' : ''}</button>
+      <button type="button" class="inbox-filter-toggle icon-button${activeDepartment.id ? ' has-filter' : ''}" ${departmentControl}>${activeDepartment.id ? departmentIcon(activeDepartment) + '<i aria-hidden="true"></i>' : icon('sliders', 20)}</button>
       </div>
       <div class="inbox-tabs" role="group" aria-label="Status da conversa">
         ${tabs.map(([key, label]) => `<button type="button" class="${tab === key ? 'is-active' : ''}" data-action="inbox-tab"
@@ -110,14 +118,26 @@ function inboxList({ actor, state, view, matches, scoped, tab, selected, departm
           ${label}${key === 'queued' && counts[key] ? `<span class="inbox-tab-count" aria-hidden="true">${count.format(counts[key])}</span>` : ''}
         </button>`).join('')}
       </div>
-      <div class="inbox-department-panel" id="inbox-department-panel"><label class="inbox-dept-filter">${icon('building', 16)}
-        <select data-action="inbox-department" aria-label="Filtrar por departamento">
-          ${selectOptions([['', 'Todos os departamentos'], ...departments.map(({ id, name }) => [id, name])], view.department)}
-        </select>${icon('chevron-down', 14)}
-      </label></div>
+      <button type="button" class="inbox-dept-filter" ${departmentControl} title="${esc(activeDepartment.name)}">
+        ${departmentIcon(activeDepartment)}<span class="inbox-department-name">${esc(activeDepartment.name)}</span>${icon('chevron-down', 16)}
+      </button>
+      <div class="inbox-department-panel" id="inbox-department-panel"${view.inboxFilters ? '' : ' hidden'}>
+        <p id="inbox-department-label">Departamento</p>
+        <div class="inbox-department-options" id="inbox-department-options" role="listbox" aria-labelledby="inbox-department-label">
+          ${options.map(department => `<button type="button" class="inbox-department-option" tabindex="-1" role="option"
+            data-action="inbox-department" data-id="${esc(department.id)}" aria-selected="${department.id === activeDepartment.id}">
+            ${departmentIcon(department)}<span class="inbox-department-name">${esc(department.name)}</span>
+            ${department.id === activeDepartment.id ? `<span class="inbox-department-check">${icon('check', 14)}</span>` : ''}
+          </button>`).join('')}
+        </div>
+      </div>
     </div>
+    ${personal.size ? `<button type="button" class="inbox-personal" data-action="modal" data-modal="inbox-notices">
+      ${visualMark('bell', 'jade', 17)}<span><strong>Para você</strong><small>${personal.size === 1 ? '1 conversa com novidades' : `${count.format(personal.size)} conversas com novidades`}</small></span>
+      ${icon('chevron', 16)}
+    </button>` : ''}
     ${matches.length ? `<ul class="conversation-list" aria-label="${tab === 'queued' ? 'Fila em ordem de chegada' : 'Conversas neste filtro'}">
-      ${matches.map((conversation) => listItem(conversation, selected, departmentName(conversation.departmentId), tab, today)).join('')}
+      ${matches.map((conversation) => listItem(conversation, selected, departmentById.get(conversation.departmentId), tab, today, personal.get(conversation.id)?.kind)).join('')}
     </ul>` : `<div class="conversation-list inbox-no-results" role="status">
       <span>${icon(filtersActive ? 'search-off' : 'inbox', 22)}</span>
       <strong>${filtersActive ? 'Nenhum resultado' : 'Nenhuma conversa neste filtro'}</strong><p>${emptyMessage}</p>
@@ -199,7 +219,7 @@ function replyNotice({ conversation, canOperate, whatsapp, atCapacity, mayClaim 
   return ['lock', 'O atendente responsável pode responder.'];
 }
 
-function inboxConversation({ state, actor, selected, visible, departmentName, today, yesterday }) {
+function inboxConversation({ state, actor, selected, visible, departmentById, today, yesterday }) {
   const canOperate = can(state, 'operate') && selected.status === 'active' && (actor.role !== 'agent' || selected.agentId === actor.id);
   const eligible = selected.status === 'queued' && actor.role !== 'admin' && actor.status === 'available'
     && actor.departmentIds.includes(selected.departmentId);
@@ -211,11 +231,12 @@ function inboxConversation({ state, actor, selected, visible, departmentName, to
   const ownerBlocked = whatsapp && selected.threadOwned === false;
   const canReply = canOperate && !observe && !ownerBlocked && (!whatsapp || Date.now() - new Date(selected.lastInboundAt).valueOf() < day);
   const owner = state.users.find((user) => user.id === selected.agentId);
+  const department = departmentById.get(selected.departmentId);
   const reason = state.categories.find((category) => category.id === selected.categoryId);
   const next = visible.filter(item => item.id !== selected.id && item.status === 'active' && item.agentId === actor.id)
     .sort((left, right) => Date.parse(left.assignedAt ?? left.createdAt) - Date.parse(right.assignedAt ?? right.createdAt))[0];
   const [noticeIcon, notice] = replyNotice({ conversation: selected, canOperate, whatsapp, atCapacity, mayClaim });
-  return `<article class="conversation-view" aria-labelledby="inbox-contact-title">
+  return `<article class="conversation-view" data-conversation-id="${esc(selected.id)}" aria-labelledby="inbox-contact-title">
     <header class="conversation-head">
       <button type="button" class="icon-button inbox-back" data-action="inbox-back" aria-label="Voltar à lista de conversas">${icon('arrow-left', 19)}</button>
       ${avatar(selected.name, 36)}
@@ -239,7 +260,7 @@ function inboxConversation({ state, actor, selected, visible, departmentName, to
     </header>
     <div class="conversation-context">
       <span class="inbox-context-status" data-status="${esc(selected.status)}"><i></i>${esc(statuses[selected.status] ?? '—')}</span>
-      <span>${icon('building', 14)}${esc(departmentName(selected.departmentId))}</span>
+      <span class="inbox-context-department">${departmentMark(department, 14)}${esc(department?.name ?? 'Sem departamento')}</span>
       ${owner ? `<span>${icon('headset', 14)}${esc(owner.name)}</span>` : ''}
     </div>
     <div class="chat-history" id="chat-history" role="log" aria-label="Histórico da conversa" tabindex="0">
@@ -259,7 +280,7 @@ function inboxConversation({ state, actor, selected, visible, departmentName, to
   </article>`;
 }
 
-export function renderInbox(state, view) {
+export function renderInbox(state, view, { unread = 0, personal = new Map() } = {}) {
   const actor = currentUser(state);
   const visible = getVisibleConversations(state).sort((left, right) => Date.parse(latestAt(right)) - Date.parse(latestAt(left)));
   const tab = tabs.some(([key]) => key === view.tab) ? view.tab : 'all';
@@ -272,25 +293,19 @@ export function renderInbox(state, view) {
   }
   const selected = matches.find((conversation) => conversation.id === view.selected)
     ?? (state.mode !== 'production' && !view.selected ? matches[0] : undefined);
-  const departmentName = (id) => state.departments.find((department) => department.id === id)?.name ?? 'Sem departamento';
+  const departmentById = new Map(state.departments.map(department => [department.id, department]));
   const now = Date.now();
   const today = dayKey.format(now);
   const yesterday = dayKey.format(now - day);
-  const actions = state.mode !== 'production' && can(state, 'simulate')
-    ? `<button type="button" class="btn btn-secondary" data-action="modal" data-modal="simulate">${icon('plus', 15)} Simular atendimento</button>` : '';
   return `<div class="lente-inbox-page">
-    <header class="page-head inbox-page-head">
-      <div class="section-heading">${renderSectionArt('inbox')}<div><h1>Caixa de entrada</h1><p class="page-description">Conversas e fila dos seus departamentos.</p></div></div>
-      ${actions ? `<div class="page-actions">${actions}</div>` : ''}
-    </header>
+    <h1 class="sr-only inbox-desktop-title">Caixa de entrada</h1>
     <section class="inbox-layout panel${view.selected && selected ? ' inbox-mobile-open' : ''}" aria-label="Conversas e atendimento">
-      ${inboxList({ actor, state, view, matches, scoped, tab, selected, departmentName, today })}
-      ${selected ? inboxConversation({ state, actor, selected, visible, departmentName, today, yesterday })
+      ${inboxList({ actor, state, view, matches, scoped, tab, selected, departmentById, today, unread, personal })}
+      ${selected ? inboxConversation({ state, actor, selected, visible, departmentById, today, yesterday })
         : `<article class="inbox-empty empty-state">
           <span class="inbox-empty-mark">${icon3d('message', 82, 'inbox-tray')}</span>
           <h2>${matches.length ? 'Selecione uma conversa' : 'Sem conversas para exibir'}</h2>
           <p>${matches.length ? 'Abra um contato na lista para consultar o histórico e continuar o atendimento.' : view.query || view.department ? 'Altere a busca ou o departamento para encontrar outros contatos.' : tab === 'queued' ? 'Os próximos contatos aguardando atribuição aparecerão na fila.' : 'As conversas recebidas aparecerão aqui, organizadas por departamento.'}</p>
-          ${matches.length ? `<div class="inbox-empty-guide"><span>${icon('message-circle', 17)} Atenda com contexto</span><span>${icon('list-checks', 17)} Registre o resultado ao encerrar</span></div>` : ''}
         </article>`}
     </section>
   </div>`;
@@ -313,23 +328,6 @@ export function renderTransferOutcome(state, departmentId) {
 
 export function renderOperationModal(name,state,id) {
   const c = state.conversations.find(item => item.id === id);
-  if (name === 'simulate') {
-    if (state.mode === 'production') return '';
-    const deps = new Map(state.departments.filter(d => d.active).map(d => [d.id,d.name]));
-    const options = state.flow.options.filter(o => deps.has(o.departmentId)).map(o => [o.id,`${o.label} → ${deps.get(o.departmentId)}`]);
-    return title('Simular atendimento','Veja como um novo contato passa pelo pré-atendimento e entra na fila.') +
-      wizardForm('simulate', [
-        ['Contato', `<div class="form-grid">
-          <label class="field"><span>Nome fictício</span><input name="name" maxlength="100" value="Paciente de teste" required></label>
-          <label class="field"><span>Telefone de teste</span><input name="phone" type="tel" maxlength="30" value="+55 64 90000-0000" required></label>
-        </div>`],
-        ['Pré-atendimento', `<div class="form-grid">
-        <div class="notice span-2">${icon('whatsapp',20)}<div><strong>Mensagem de boas-vindas</strong><p>${esc(state.flow.welcome)}</p></div></div>
-        <label class="field span-2"><span>Opção escolhida no WhatsApp</span><select name="optionId" required>${selectOptions([...options,['fallback','Nenhuma opção · encaminhamento padrão']], options[0]?.[0])}</select></label>
-        <label class="field span-2"><span>Mensagem do contato</span><textarea name="text" rows="2" maxlength="2000" required>Olá, gostaria de informações sobre o atendimento.</textarea></label>
-      </div>`],
-      ], 'Criar atendimento');
-  }
   if (!c) return '';
   if (name === 'conversation-details') {
     if (!getVisibleConversations(state).some(item => item.id === c.id)) return '';

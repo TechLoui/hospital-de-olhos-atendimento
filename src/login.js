@@ -1,19 +1,26 @@
 import { avatar, esc, icon, selectOptions } from './ui.js';
+import { visualMark } from './page-identity.js';
 
 function authShell(title, description, content) {
-  return `<main class="auth-page" id="main" tabindex="-1">
-    <section class="auth-card" aria-labelledby="auth-heading">
-      <div class="auth-intro">
-        <img class="auth-photo" src="/brand/scenes/optical-photo-v3.webp" width="1280" height="853" alt="" decoding="async">
-        <img class="auth-logo" src="/brand/mark-3d.svg" width="136" height="136" alt="">
-        <p class="auth-hospital">Hospital de Olhos <span>de Rio Verde</span></p>
-      </div>
-      <div class="auth-content">
-        <div><h1 id="auth-heading">${esc(title)}</h1><p>${esc(description)}</p></div>
-        ${content}
-      </div>
-    </section>
-    <p class="auth-footer">${icon('lock', 13)} Acesso da equipe do hospital</p>
+  return `<main class="auth-page auth-page-glass" id="main" tabindex="-1">
+    <div class="auth-background auth-background-desktop" data-glass-fold="desktop" data-glass-color1="#46688a" data-glass-color2="#101f2b" data-glass-color3="#d4c5b0" aria-hidden="true"></div>
+    <div class="auth-background auth-background-mobile" data-glass-fold="mobile" data-glass-color1="#46688a" data-glass-color2="#101f2b" data-glass-color3="#d4c5b0" aria-hidden="true"></div>
+    <div class="auth-toolbar">
+      <button type="button" class="theme-toggle auth-theme-toggle" data-action="theme-toggle" aria-label="Alterar tema">${icon('sun', 18)}</button>
+    </div>
+    <div class="auth-stack">
+      <header class="auth-brand">
+        <img src="/brand/logo-login.svg" width="292" height="64" alt="Hospital de Olhos de Rio Verde" decoding="async">
+      </header>
+      <section class="auth-card" aria-labelledby="auth-heading" aria-describedby="auth-description">
+        <div class="auth-content">
+          <div class="auth-heading"><h1 id="auth-heading">${esc(title)}</h1><p id="auth-description">${esc(description)}</p></div>
+          ${content}
+        </div>
+        <div class="auth-card-foot">${icon('lock', 14)} <span>Seu acesso é pessoal e protegido.</span></div>
+      </section>
+      <footer class="auth-footer"><a href="/privacidade">Privacidade</a><span aria-hidden="true">·</span><span>Central de atendimento</span></footer>
+    </div>
   </main>`;
 }
 
@@ -25,6 +32,13 @@ function field(label, input) {
   return `<label class="field"><span>${label}</span>${input}</label>`;
 }
 
+function accessPassword() {
+  return `<div class="field auth-password-field"><label for="auth-password">Senha</label>
+    <div class="auth-password-control"><input id="auth-password" name="password" type="password" autocomplete="current-password" placeholder="Digite sua senha" required maxlength="128">
+      <button class="auth-password-toggle" type="button" data-action="auth-password-toggle" aria-controls="auth-password" aria-label="Mostrar senha" aria-pressed="false">${icon('eye', 19)}</button>
+    </div></div>`;
+}
+
 export function renderStartup(message) {
   return authShell(message ? 'Central indisponível' : 'Carregando a central', message || 'Aguarde enquanto verificamos sua sessão.',
     message
@@ -33,13 +47,13 @@ export function renderStartup(message) {
 }
 
 export function renderLogin({ email = '', message = '', tone = 'error' } = {}) {
-  return authShell('Acesse sua conta', 'Entre para acompanhar os atendimentos do hospital.',
+  return authShell('Acesse sua conta', 'Bem-vindo de volta. Entre para continuar.',
     `<form class="auth-form" data-form="login">
       ${authFeedback(message, tone)}
-      ${field('E-mail', `<input name="email" type="email" autocomplete="username" required maxlength="254" value="${esc(email)}">`)}
-      ${field('Senha', '<input name="password" type="password" autocomplete="current-password" required maxlength="128">')}
-      <button type="submit" class="btn btn-primary auth-submit">${icon('lock', 16)} Entrar</button>
-      <button type="button" class="auth-link" data-action="password-reset-screen">Esqueci minha senha</button>
+      ${field('E-mail', `<input name="email" type="email" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="seu@email.com" required maxlength="254" value="${esc(email)}">`)}
+      ${accessPassword()}
+      <button type="button" class="auth-link auth-forgot" data-action="password-reset-screen">Esqueci minha senha</button>
+      <button type="submit" class="btn btn-primary auth-submit">Entrar na central</button>
     </form>`);
 }
 
@@ -47,8 +61,8 @@ export function renderPasswordReset(email = '') {
   return authShell('Redefinir senha', 'Informe o e-mail associado à sua conta de acesso.',
     `<form class="auth-form" data-form="password-reset">
       ${authFeedback()}
-      ${field('E-mail', `<input name="email" type="email" autocomplete="username" required maxlength="254" value="${esc(email)}">`)}
-      <button type="submit" class="btn btn-primary auth-submit">Enviar instruções ${icon('arrow', 16)}</button>
+      ${field('E-mail', `<input name="email" type="email" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="seu@email.com" required maxlength="254" value="${esc(email)}">`)}
+      <button type="submit" class="btn btn-primary auth-submit">Enviar instruções</button>
       <button type="button" class="auth-link" data-action="login-screen">Voltar ao login</button>
     </form>`);
 }
@@ -78,34 +92,74 @@ function dialogHead(title, description) {
 }
 
 export function renderAccountProfile(actor, role, demoUsers) {
-  const options = [['available', 'Disponível'], ['away', 'Em pausa'], ['offline', 'Offline']];
+  const admin = actor.role === 'admin';
+  const options = [
+    { value: 'available', label: 'Disponível', detail: admin ? 'Pode assumir conversas' : 'Recebe novas conversas', icon: 'headset', tone: 'jade' },
+    { value: 'away', label: 'Em pausa', detail: admin ? 'Pausa no atendimento' : 'Pausa novas conversas', icon: 'clock', tone: 'sand' },
+    { value: 'offline', label: 'Offline', detail: 'Fora do atendimento', icon: 'moon', tone: 'indigo' },
+  ];
+  const status = options.find(option => option.value === actor.status) ?? options.at(-1);
   const roles = { admin: 'Administração', supervisor: 'Supervisão', agent: 'Atendimento' };
   const demoProfiles = demoUsers?.filter(user => user.active)
     .map(user => [user.id, `${user.name} · ${roles[user.role]}`]);
-  return dialogHead('Minha conta', 'Gerencie sua disponibilidade e seu acesso.') +
-    `<div class="dialog-body auth-profile">
-      <div class="auth-profile-actor">${avatar(actor.name, 48, actor.avatarUrl)}<div><strong>${esc(actor.name)}</strong><small>${esc(actor.email ?? role)}</small></div></div>
-      <form class="auth-profile-photo" data-form="profile-photo">
-        ${field('Foto do perfil', '<input name="photo" type="file" accept="image/jpeg,image/png,image/webp" required>')}
-        <div class="auth-profile-photo-actions">
-          <button class="btn btn-secondary" type="submit">Salvar foto</button>
-          ${actor.avatarUrl ? '<button class="btn btn-secondary" type="button" data-action="remove-profile-photo">Remover foto</button>' : ''}
-        </div>
-      </form>
-      <form class="auth-profile-presence" data-form="presence">
-        ${field('Disponibilidade', `<select name="status">${selectOptions(options, actor.status)}</select>`)}
-        <button class="btn btn-primary" type="submit">Atualizar presença</button>
-      </form>
-      ${demoProfiles ? `<details class="demo-profile-tools"><summary>Testar outro perfil</summary>
-        <form class="auth-profile-presence" data-form="profile">
-          ${field('Perfil de teste', `<select name="id">${selectOptions(demoProfiles, actor.id)}</select>`)}
-          <button class="btn btn-secondary" type="submit">Trocar perfil</button>
-        </form></details>` : ''}
+  return `<header class="account-header">
+    <div class="account-heading"><h2 id="dialog-title">Minha conta</h2>
+      <button class="account-close icon-button" type="button" aria-label="Fechar Minha conta" data-action="close-modal">${icon('x', 20)}</button>
     </div>
-    ${demoProfiles ? '' : `<div class="dialog-foot">
-      <button class="btn btn-secondary" type="button" data-action="modal" data-modal="password-change">${icon('lock', 16)} Alterar senha</button>
-      <button class="btn btn-secondary" type="button" data-action="logout">${icon('logout', 16)} Sair da conta</button>
-    </div>`}`;
+    <form class="account-photo-form" data-form="profile-photo">
+      <div class="account-identity">
+        <div class="account-portrait">
+          <span class="account-avatar" data-profile-avatar>${avatar(actor.name, 72, actor.avatarUrl)}</span>
+          <img class="account-avatar-preview" data-profile-photo-preview alt="Prévia da nova foto" hidden>
+          <label class="account-photo-picker" title="Alterar foto do perfil">
+            <input class="sr-only" type="file" name="photo" accept="image/jpeg,image/png,image/webp" aria-label="Alterar foto do perfil" required>
+            ${icon('camera', 18)}
+          </label>
+        </div>
+        <div class="account-identity-copy">
+          <strong>${esc(actor.name)}</strong>
+          ${actor.email ? `<span class="account-email">${esc(actor.email)}</span>` : ''}
+          <span class="account-role">${icon('shield', 13)}${esc(role)}</span>
+        </div>
+      </div>
+      <button class="account-remove-photo" type="button" data-action="remove-profile-photo"${actor.avatarUrl ? '' : ' hidden'}>Remover foto</button>
+      <div class="account-photo-edit" data-profile-photo-edit hidden>
+        <span class="account-photo-name" data-profile-photo-name></span>
+        <button class="btn btn-primary" type="submit" disabled>${icon('check', 16)} Salvar foto</button>
+        <button class="account-close icon-button" type="button" data-action="cancel-profile-photo" aria-label="Descartar nova foto">${icon('x', 17)}</button>
+      </div>
+      ${authFeedback()}
+    </form>
+  </header>
+  <div class="account-body">
+    <form class="account-presence" data-form="presence" data-current-presence="${status.value}">
+      <fieldset aria-labelledby="account-presence-title">
+        <legend class="sr-only">Disponibilidade</legend>
+        <div class="account-section-head">
+          <h3 id="account-presence-title">Disponibilidade</h3>
+          <button class="btn btn-primary account-presence-save" type="submit" disabled>Salvar</button>
+        </div>
+        <div class="account-presence-options">
+          ${options.map(option => `<label class="account-presence-option" data-presence="${option.value}">
+            <input class="sr-only" type="radio" name="status" value="${option.value}" aria-label="${option.label}"${option.value === status.value ? ' checked' : ''}>
+            <span class="account-option-top">${visualMark(option.icon, option.tone, 18)}<span class="account-option-check">${icon('check', 12)}</span></span>
+            <strong>${option.label}</strong><small>${option.detail}</small>
+          </label>`).join('')}
+        </div>
+      </fieldset>
+      ${authFeedback()}
+    </form>
+    ${demoProfiles ? `<details class="demo-profile-tools account-preview-tools">
+      <summary>${icon('users', 17)} <span>Trocar perfil</span>${icon('chevron-down', 16)}</summary>
+      <form class="account-profile-switch" data-form="profile">
+        ${field('Perfil', `<select name="id">${selectOptions(demoProfiles, actor.id)}</select>`)}
+        <button class="btn btn-secondary" type="submit">Abrir perfil</button>
+      </form>
+    </details>` : `<div class="account-security">
+      <button type="button" class="account-password" data-action="modal" data-modal="password-change">${visualMark('lock', 'blue', 17)} <span>Alterar senha</span>${icon('chevron', 15)}</button>
+      <button type="button" class="account-signout" data-action="logout">${icon('logout', 17)} Sair da conta</button>
+    </div>`}
+  </div>`;
 }
 
 export function renderPasswordDialog() {

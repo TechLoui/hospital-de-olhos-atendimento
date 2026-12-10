@@ -14,6 +14,7 @@ export function normalizeAutomation(value) {
   return {
     topics: Array.isArray(raw.topics) ? structuredClone(raw.topics) : [],
     campaigns: Array.isArray(raw.campaigns) ? structuredClone(raw.campaigns) : [],
+    ...(Array.isArray(raw.intakeRules) && { intakeRules: structuredClone(raw.intakeRules) }),
     settings: {
       classificationEnabled: settings.classificationEnabled === true,
       provider: settings.provider === 'deepseek' ? 'deepseek' : 'rules',
@@ -79,6 +80,21 @@ export function applyAutomationAction(state, action, { actorId = state.currentUs
   next.automation = normalizeAutomation(state.automation);
   const { topics, campaigns, settings } = next.automation;
   switch (action?.type) {
+    case 'saveIntakeRule': {
+      const { optionId, phrases } = action.rule ?? {};
+      if (!state.flow?.options.some(option => option.id === optionId)) fail('Escolha uma opção do pré-atendimento.');
+      if (!Array.isArray(phrases) || phrases.length > 12) fail('Informe até 12 expressões para a etapa.');
+      const examples = new Map(phrases.map(phrase => {
+        const example = text(phrase, 80, 'as expressões de triagem', true);
+        return [fold(example), example];
+      }));
+      if ([...examples.keys()].some(phrase => phrase.length < 4 || /\d{4,}/.test(phrase))) fail('Use exemplos genéricos com pelo menos quatro letras, sem identificadores.');
+      const rules = (next.automation.intakeRules ?? []).filter(rule => rule.optionId !== optionId && state.flow.options.some(option => option.id === rule.optionId));
+      if (examples.size) rules.push({ optionId, phrases: [...examples.values()] });
+      next.automation.intakeRules = rules;
+      record(next, 'Exemplos do encaminhamento inicial atualizados.', actorId, at);
+      break;
+    }
     case 'saveTopic': {
       const draft = action.topic ?? {};
       const previous = topics.find(topic => topic.id === draft.id);

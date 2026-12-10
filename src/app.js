@@ -1,5 +1,5 @@
 import { initialState, applyAction, can, currentUser, getVisibleConversations, getVisibleLeads } from './operations.js';
-import { icon, icon3d, esc, avatar, fmtDate } from './ui.js';
+import { icon, icon3d, esc, avatar, fmtDate, fmtTime } from './ui.js';
 import { renderInbox, renderOperationModal, renderClosureOutcome, renderTransferOutcome } from './inbox.js';
 import { getAdminLeadResults, renderAdmin, renderAdminModal, renderLeadTransferOutcome } from './admin-views.js';
 import { renderDashboard } from './dashboard.js';
@@ -7,20 +7,23 @@ import { discoverProduction, productionClient, watchProductionState } from './pr
 import { renderAccountProfile, renderLogin, renderPasswordDialog, renderPasswordGate, renderPasswordReset, renderStartup } from './login.js';
 import { applyAutomationAction, classifyText, normalizeAutomation } from './automation.js';
 import { renderAutomation, renderAutomationModal } from './automation-views.js';
-import { prepareMetaBusiness } from './meta-connect.js';
-import { createPageMotion } from './page-identity.js';
+import { createPageMotion, sectionMark, visualMark } from './page-identity.js';
 import { createReplyDrafts } from './reply-drafts.js';
 import { processFormIssue } from './processes.js';
 import { createFormEdits, tracksEdits } from './form-edits.js';
-import { collectNotifications } from './notifications.js';
+import { collectNotifications, isPersonalInboxNotice, newPersonalInboxNotices, personalInboxNotices } from './notifications.js';
+import { downloadCsv, exportOperations } from './report-export.js';
+import { renderSupportReport, SUPPORT_WHATSAPP, supportMessage } from './support-report.js';
 import { createSectionNavigation } from './section-navigation.js';
 import { applyQuickReplyAction, conversationQuickReplies, quickReplyItems } from './quick-replies.js';
 import { renderQuickReplyAdmin, renderQuickReplyModal, quickReplyResults } from './quick-reply-views.js';
+import { createAuthExperience, toggleAuthPassword } from './auth-experience.js';
 
 const root = document.querySelector('#app');
 const modal = document.querySelector('#modal');
 const discardDialog = document.querySelector('#discard-dialog');
 const formEdits = createFormEdits();
+const profilePhotoDrafts = new WeakMap();
 let editGeneration = 0;
 let leaveRequest;
 let lastEditorFocus;
@@ -39,7 +42,7 @@ let sessionEpoch = 0;
 let pendingMutations = 0;
 let signingOut = false;
 let changingPassword = false;
-let preparedMetaConnection;
+let devicePoll;
 const isProduction = () => runtime === 'production';
 const themeKey = 'ho-atendimento-theme';
 const systemTheme = matchMedia('(prefers-color-scheme: dark)');
@@ -89,6 +92,7 @@ function cycleTheme() {
 
 systemTheme.addEventListener('change', applyTheme);
 applyTheme();
+createAuthExperience(root, { onMount: applyTheme });
 
 const revealObserver = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries, observer) => {
   for (const entry of entries) {
@@ -131,12 +135,13 @@ function loadState(value) {
   return seed;
 }
 function savedState() { try { return localStorage.getItem(key); } catch { return null; } }
-const view = { page:'dashboard', selected:null, tab:'all', query:'', department:'', reportDays:7, dashboardDays:7, menu:false, inboxFilters:false };
+const view = { page:'dashboard', selected:null, tab:'all', query:'', department:'', reportDays:7, dashboardDays:7, dashboardDay:'', menu:false, inboxFilters:false };
 let menuOpener;
 let inboxListScroll = 0;
 const adminFilters = new Map();
 const filterDisclosure = new Map();
 const leadDrafts = new Map();
+const seenInboxNotices = new Map();
 const adminFilterNames = {
   team: ['query', 'role', 'status', 'department'],
   departments: ['query', 'status'],
@@ -160,10 +165,14 @@ function clearAdminSession() {
   adminFilters.clear();
   filterDisclosure.clear();
   leadDrafts.clear();
-  preparedMetaConnection = undefined;
+  seenInboxNotices.clear();
+  clearTimeout(devicePoll);
   pageMotion.reset();
   replyDrafts.clear();
   delete view.campaignPreview;
+  delete view.settingsTab;
+  view.dashboardDay = '';
+  document.querySelector('#incoming-pop')?.replaceChildren();
 }
 const groups = [
   ['Atendimento', [['dashboard','Visão geral','dashboard'],['inbox','Caixa de entrada','inbox-tray'],['leads','Leads','funnel','viewLeads'],['reports','Relatórios','pie-chart','viewReports']]],
@@ -185,6 +194,7 @@ function locationToView() {
   view.page = allowed(page) ? page : currentUser(state).role === 'agent' ? 'inbox' : 'dashboard';
   view.selected = view.page === 'inbox' && id && getVisibleConversations(state).some(c => c.id === id) ? id : null;
   view.menu = false;
+  view.inboxFilters = false;
 }
 window.addEventListener('hashchange', () => {
   if (!state || state.mustChangePassword) return;
@@ -209,14 +219,17 @@ window.addEventListener('storage', e => {
     applyTheme();
   }
   if (runtime === 'demo' && e.key === key) {
-    const previousActor = state?.currentUserId;
+    const previous = state;
     state = loadState(e.newValue);
-    if (previousActor !== state.currentUserId) {
+    if (previous?.currentUserId !== state.currentUserId) {
       clearAdminSession();
       if (modal.open) modal.close();
       locationToView();
       render();
-    } else renderRealtime();
+    } else {
+      showIncomingPop(previous);
+      renderRealtime();
+    }
   }
 });
 
@@ -238,6 +251,7 @@ function go(page,id,inboxTab,approved = false,inboxDepartment = '') {
   if (page === 'inbox' && inboxTab === 'queued') view.tab = 'queued';
   if (page === 'inbox' && inboxDepartment) view.department = inboxDepartment;
   view.menu = false;
+  view.inboxFilters = false;
   history.replaceState(null,'','#' + page + (id ? '/' + id : ''));
   render();
   if (!drawerQuery.matches) root.querySelector('#sidebar [aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -290,7 +304,12 @@ function resolveLeave(discard) {
       formEdits.saved(form);
     }
     request.action();
-  } else if (request.focus?.isConnected) request.focus.focus({ preventScroll: true });
+  } else if (request.focus?.isConnected) {
+    const hiddenPreference = request.focus.closest('.preferences-panel[hidden]');
+    const tab = hiddenPreference && document.getElementById(hiddenPreference.getAttribute('aria-labelledby'));
+    if (tab) selectSettingsTab(tab);
+    request.focus.focus({ preventScroll: true });
+  }
 }
 
 discardDialog.addEventListener('cancel', event => { event.preventDefault(); resolveLeave(false); });
@@ -316,7 +335,9 @@ function setMobileMenu(open, opener) {
     (active || root.querySelector(selector))?.focus({ preventScroll: true });
   }
   else {
-    (menuOpener?.isConnected ? menuOpener : primaryMenuTrigger())?.focus({ preventScroll: true });
+    const dockOpener = menuOpener?.closest('.mobile-dock') && compactNavigation.matches
+      ? root.querySelector('.mobile-dock [data-action="menu"]') : null;
+    (menuOpener?.isConnected ? menuOpener : dockOpener || primaryMenuTrigger())?.focus({ preventScroll: true });
     menuOpener = undefined;
   }
 }
@@ -329,10 +350,31 @@ function primaryMenuTrigger() {
 function syncInboxFilters() {
   const panel = root.querySelector('#inbox-department-panel');
   if (!panel) return;
-  const open = !compactNavigation.matches || view.inboxFilters;
-  panel.hidden = !open;
-  root.querySelector('[data-action="inbox-filters"]')?.setAttribute('aria-expanded', String(open));
+  panel.hidden = !view.inboxFilters;
+  for (const trigger of root.querySelectorAll('[data-action="inbox-filters"]')) {
+    trigger.setAttribute('aria-expanded', String(view.inboxFilters));
+  }
   root.querySelector('#inbox-conversations-title')?.setAttribute('aria-level', compactNavigation.matches ? '1' : '2');
+}
+
+function inboxFilterTrigger() {
+  return root.querySelector(compactNavigation.matches ? '.inbox-filter-toggle' : '.inbox-dept-filter');
+}
+
+function focusInboxDepartment(option) {
+  if (!option) return;
+  option.focus({ preventScroll: true });
+  const panel = option.closest('#inbox-department-panel');
+  if (option.offsetTop < panel.scrollTop) panel.scrollTop = option.offsetTop;
+  const bottom = option.offsetTop + option.offsetHeight;
+  if (bottom > panel.scrollTop + panel.clientHeight) panel.scrollTop = bottom - panel.clientHeight;
+}
+
+function setInboxFilters(open, restoreFocus = false) {
+  view.inboxFilters = open;
+  syncInboxFilters();
+  if (open) focusInboxDepartment(root.querySelector('#inbox-department-panel [aria-selected="true"]'));
+  else if (restoreFocus) inboxFilterTrigger()?.focus({ preventScroll: true });
 }
 
 function fitComposer(field = root.querySelector('#message')) {
@@ -437,10 +479,26 @@ document.addEventListener('keydown', event => {
 });
 
 function mobileDock(queued) {
-  const leadAccess = can(state, 'viewLeads');
-  const inMenu = !['dashboard', 'inbox', ...(leadAccess ? ['leads'] : [])].includes(view.page);
-  const item = (page, label, glyph) => `<button type="button" data-page="${page}"${view.page === page ? ' aria-current="page"' : ''}>${icon3d(glyph, 30)}<span>${label}</span></button>`;
-  return `<nav class="mobile-dock" aria-label="Atalhos principais">${item('dashboard','Início','dashboard')}<button type="button" data-page="inbox" aria-label="Conversas${queued ? `, ${queued} na fila` : ''}"${view.page === 'inbox' ? ' aria-current="page"' : ''}>${icon3d('message', 30, 'inbox')}<span>Conversas</span>${queued ? `<small aria-hidden="true">${queued > 99 ? '99+' : queued}</small>` : ''}</button>${leadAccess ? item('leads','Leads','funnel') : `<button type="button" data-action="modal" data-modal="profile">${icon3d('users',30,'user')}<span>Conta</span></button>`}<button type="button" class="${inMenu ? 'is-active' : ''}" data-action="menu" aria-label="${inMenu ? `Menu, página atual: ${esc(activePage()?.[1])}` : 'Menu completo'}" aria-controls="sidebar" aria-expanded="${view.menu}">${icon('menu',21)}<span>Menu</span></button></nav>`;
+  const shortcuts = [
+    ['dashboard', 'Início', 'home'],
+    ['inbox', 'Conversas', 'message-circle'],
+    ['leads', 'Leads', 'funnel'],
+    ['reports', 'Relatórios', 'chart'],
+  ].filter(([page]) => allowed(page));
+  const inMenu = !shortcuts.some(([page]) => page === view.page);
+  const glyph = (name, badge = '') => `<i class="dock-glyph" aria-hidden="true">${icon(name, 22)}${badge}</i>`;
+  return `<nav class="mobile-dock" data-slots="${Math.max(4, shortcuts.length + 1)}" aria-label="Atalhos principais">
+    ${shortcuts.map(([page, label, symbol]) => {
+      const count = page === 'inbox' ? queued : 0;
+      return `<button type="button" data-page="${page}" aria-label="${label}${count ? `, ${count} na fila` : ''}"${view.page === page ? ' aria-current="page"' : ''}>
+        ${glyph(symbol, count ? `<small>${count > 99 ? '99+' : count}</small>` : '')}<span>${label}</span>
+      </button>`;
+    }).join('')}
+    ${shortcuts.length === 2 ? `<button type="button" data-action="modal" data-modal="profile">${glyph('user')}<span>Conta</span></button>` : ''}
+    <button type="button" class="${inMenu ? 'is-active' : ''}" data-action="menu" aria-label="${inMenu ? `Menu, página atual: ${esc(activePage()?.[1])}` : 'Menu completo'}" aria-controls="sidebar" aria-expanded="${view.menu}">
+      ${glyph('more')}<span>Menu</span>
+    </button>
+  </nav>`;
 }
 
 document.addEventListener('keydown', event => {
@@ -454,9 +512,8 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     const menu = root.querySelector('.conversation-overflow[open]');
     menu.open = false; menu.querySelector('summary')?.focus();
-  } else if (view.inboxFilters && event.target.closest?.('#inbox-department-panel')) {
-    event.preventDefault(); view.inboxFilters = false; syncInboxFilters();
-    root.querySelector('[data-action="inbox-filters"]')?.focus();
+  } else if (view.inboxFilters) {
+    event.preventDefault(); setInboxFilters(false, true);
   } else if (event.target.dataset?.adminFilter === 'query' && event.target.value) {
     event.preventDefault();
     event.target.value = '';
@@ -471,6 +528,7 @@ function sidebar(actor,queued) {
     ? `<small data-presence="${esc(actor.status)}"><i aria-hidden="true"></i>${esc(presenceText[actor.status] ?? 'Offline')}</small>`
     : `<small>${roleText[actor.role]}</small>`;
   return `<aside class="sidebar" id="sidebar" aria-label="Menu principal">
+    <div class="mobile-menu-handle" aria-hidden="true"></div>
     <button type="button" class="sidebar-close icon-button" data-action="menu" aria-label="Fechar menu" aria-controls="sidebar" aria-expanded="${view.menu}">${icon('x', 21)}</button>
     <button class="brand" data-page="dashboard" aria-label="Hospital de Olhos de Rio Verde: visão geral">
       <span class="brand-icon"><img src="/brand/mark-3d.svg" width="37" height="37" alt=""></span>
@@ -478,11 +536,12 @@ function sidebar(actor,queued) {
     </button>
     <nav class="side-nav" aria-label="Seções do painel">${groups.map(([label,items]) => {
       const menu = items.filter(item => !item[3] || can(state,item[3]));
-      return menu.length ? `<div class="nav-group"><p>${label}</p>${menu.map(([id,name,symbol]) => `<button class="nav-item ${view.page === id ? 'is-active' : ''}" data-page="${id}" aria-label="${name}" title="${name}" ${view.page === id ? 'aria-current="page"' : ''}>${icon3d(symbol,28)}<span>${name}</span>${id === 'inbox' && queued ? `<small>${queued}</small>` : ''}</button>`).join('')}</div>` : '';
+      return menu.length ? `<div class="nav-group"><p>${label}</p><div class="nav-group-items">${menu.map(([id,name,symbol]) => `<button class="nav-item ${view.page === id ? 'is-active' : ''}" data-page="${id}" aria-label="${name}" title="${name}" ${view.page === id ? 'aria-current="page"' : ''}>${icon3d(symbol,28)}<span>${name}</span>${id === 'inbox' && queued ? `<small>${queued}</small>` : ''}</button>`).join('')}</div></div>` : '';
     }).join('')}</nav>
     <div class="sidebar-foot">
       <button class="theme-toggle sidebar-theme" type="button" data-action="theme-toggle"></button>
       ${can(state,'manageSettings') ? `<button class="channel-card" data-page="whatsapp" aria-label="WhatsApp Business: ${channelStatus}" title="WhatsApp Business: ${channelStatus}"><span class="channel-icon">${icon('whatsapp',19)}</span><span><strong>WhatsApp Business</strong><small class="${state.whatsapp?.connected ? 'channel-connected' : ''}"><i></i> ${channelStatus}</small></span>${icon('chevron',14)}</button>` : ''}
+      ${actor.role === 'admin' ? `<button class="side-support" type="button" data-action="modal" data-modal="support-report" aria-label="Reportar problema" title="Reportar problema">${icon('flag',17)}<span>Reportar problema</span></button>` : ''}
       <button class="side-profile" data-action="modal" data-modal="profile" aria-label="Minha conta: ${esc(actor.name)}" title="Minha conta">${avatar(actor.name,35,actor.avatarUrl)}<span><strong>${esc(actor.name)}</strong>${profileLabel}</span>${icon('chevron-down',15)}</button>
     </div>
   </aside>`;
@@ -508,7 +567,18 @@ function setConnection(value) {
 function renderAdminPage() {
   if (view.page === 'quick-replies') return renderQuickReplyAdmin(state);
   if (view.page === 'automation') return renderAutomation({ state, view });
-  return renderAdmin(view.page, state, { reportDays: view.reportDays, filters: filtersFor(view.page) });
+  return renderAdmin(view.page, state, { reportDays: view.reportDays, filters: filtersFor(view.page), settingsTab: view.settingsTab });
+}
+
+function selectSettingsTab(tab) {
+  view.settingsTab = tab.dataset.id;
+  for (const button of tab.parentElement.querySelectorAll('[role="tab"]')) {
+    const selected = button === tab;
+    button.setAttribute('aria-selected', String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    document.getElementById(button.getAttribute('aria-controls')).hidden = !selected;
+  }
+  tab.focus({ preventScroll: true });
 }
 
 function syncAdminFilterReset() {
@@ -639,30 +709,38 @@ function render(preserveSearch = false) {
     && (actor.role !== 'agent' || conversation.agentId === actor.id)).map(conversation => conversation.id));
   if (!allowed(view.page)) locationToView();
   const filterFocus = adminFilterFocus();
-  const controlAction = document.activeElement?.dataset.action;
-  const retainControl = ['inbox-department', 'dashboard-range', 'report-range'].includes(controlAction);
+  const focused = document.activeElement;
+  const controlAction = focused?.dataset.action;
+  const retainControl = ['dashboard-range', 'dashboard-day', 'report-range'].includes(controlAction);
   const queued = getVisibleConversations(state).filter(c => c.status === 'queued').length;
-  const unread = notifications().filter(notice => notice.unread).length;
+  const notices = notifications({ readOpen: true }).filter(notice => notice.unread);
+  const unread = notices.length;
   const cursor = preserveSearch ? document.activeElement?.selectionStart : null;
-  const page = view.page === 'dashboard' ? renderDashboard(state, view.dashboardDays)
-    : view.page === 'inbox' ? renderInbox(inboxState(),view) : renderAdminPage();
+  const page = view.page === 'dashboard' ? renderDashboard(state, view.dashboardDays, view.dashboardDay)
+    : view.page === 'inbox' ? renderInbox(inboxState(), view, { unread, personal: personalInboxNotices(notices, actor.id) }) : renderAdminPage();
   root.classList.toggle('is-page-entering', pageMotion.shouldEnter(view.page, reducedMotion.matches));
   root.dataset.section = view.page;
+  root.dataset.role = actor.role;
   root.innerHTML = `<div class="app-shell lente-shell ${view.menu ? 'menu-open' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}">
     ${sidebar(actor,queued)}
     <button class="nav-scrim" data-action="menu" aria-hidden="true" tabindex="-1"></button>
     <div class="main-shell">
-      <header class="topbar">
-        <div class="breadcrumb"><button class="icon-button desktop-menu-toggle" type="button" data-action="toggle-sidebar" aria-controls="sidebar" aria-expanded="${!sidebarCollapsed}" aria-label="Recolher menu lateral">${icon('menu',21)}</button><button class="icon-button mobile-menu" aria-label="${view.menu ? 'Fechar menu' : 'Abrir menu'}" aria-controls="sidebar" aria-expanded="${view.menu}" data-action="menu">${icon('menu',21)}</button>
-          <span class="crumb-home">${esc(activeGroup())}</span>${icon('chevron',13)}<strong>${esc(activePage()?.[1] ?? 'Visão geral')}</strong>
+      <header class="topbar workspace-topbar">
+        <div class="breadcrumb">
+          <button class="icon-button desktop-menu-toggle" type="button" data-action="toggle-sidebar" aria-controls="sidebar" aria-expanded="${!sidebarCollapsed}" aria-label="Recolher menu lateral">${icon('sidebar-panel',21)}</button>
+          <button class="icon-button mobile-menu" type="button" aria-label="${view.menu ? 'Fechar menu' : 'Abrir menu'}" aria-controls="sidebar" aria-expanded="${view.menu}" data-action="menu">${icon('menu',20)}</button>
+          <div class="topbar-location">${sectionMark(view.page, 21)}<div class="topbar-location-copy">
+            <span>${esc(activeGroup())}</span><strong>${esc(activePage()?.[1] ?? 'Visão geral')}</strong>
+          </div></div>
         </div>
         <div class="top-actions">
           ${isProduction() ? `<span class="live-pill" data-connection="${connection}" role="status" aria-live="polite"><i></i><span>${connectionText[connection]}</span></span>`
             : ''}
-          <button class="icon-button theme-toggle" type="button" data-action="theme-toggle"></button>
-          <button class="icon-button notification" aria-label="${unread ? `Ver notificações, ${unread} não lidas` : 'Ver notificações'}" data-action="modal" data-modal="notifications">${icon('bell',20)}${unread ? '<i></i>' : ''}</button>
-          <span class="top-divider"></span>
-          <button class="top-profile" aria-label="Abrir minha conta: ${esc(actor.name)}, ${esc(roleText[actor.role])}" data-action="modal" data-modal="profile">${avatar(actor.name,33,actor.avatarUrl)}<span class="top-account-label"><strong>${esc(actor.name.split(' ')[0])}</strong><small>${esc(roleText[actor.role])}</small></span>${icon('chevron-down',14)}</button>
+          <div class="topbar-tools">
+            <button class="icon-button theme-toggle" type="button" data-action="theme-toggle"></button>
+            <button class="icon-button notification" type="button" aria-label="${unread ? `Ver notificações, ${unread} não lidas` : 'Ver notificações'}" data-action="modal" data-modal="notifications">${icon('bell',20)}${unread ? `<small class="header-unread" aria-hidden="true">${unread > 9 ? '9+' : unread}</small>` : ''}</button>
+          </div>
+          <button class="top-profile" type="button" aria-label="Abrir minha conta: ${esc(actor.name)}, ${esc(roleText[actor.role])}" data-action="modal" data-modal="profile">${avatar(actor.name,34,actor.avatarUrl)}<span class="top-account-label"><strong>${esc(actor.name.split(' ')[0])}</strong><small>${esc(roleText[actor.role])}</small></span>${icon('chevron-down',14)}</button>
         </div>
       </header>
       ${isProduction() ? `<div class="connection-notice" data-connection-notice role="status"${connection === 'live' ? ' hidden' : ''}>${icon('info', 18)}<div><strong>${connection === 'connecting' ? 'Sincronizando a central' : 'Reconectando à central'}</strong><p>Os dados podem estar desatualizados. Seus rascunhos continuam nesta aba.</p></div><button type="button" class="btn btn-secondary" data-action="refresh-connection"${reconnectBusy ? ' disabled' : ''}>Atualizar agora</button></div>` : ''}
@@ -707,10 +785,14 @@ function render(preserveSearch = false) {
   }
   restoreLeadDrafts(root);
   restoreAdminFilterFocus(filterFocus);
-  if (retainControl) root.querySelector(`[data-action="${controlAction === 'inbox-department' && compactNavigation.matches && !view.inboxFilters ? 'inbox-filters' : controlAction}"]`)?.focus({ preventScroll: true });
+  if (retainControl) root.querySelector(`[data-action="${controlAction}"]`)?.focus({ preventScroll: true });
+  if (controlAction === 'settings-tab') root.querySelector('.preferences-tabs [aria-selected="true"]')?.focus({ preventScroll: true });
+  if (controlAction === 'inbox-filters') inboxFilterTrigger()?.focus({ preventScroll: true });
+  if (controlAction === 'inbox-department' && view.inboxFilters) {
+    const options = [...root.querySelectorAll('#inbox-department-panel [role="option"]')];
+    focusInboxDepartment(options.find(option => option.dataset.id === focused.dataset.id) ?? options.find(option => option.getAttribute('aria-selected') === 'true'));
+  }
   syncAdminFilterReset();
-  const metaButton = root.querySelector('[data-action="meta-connect"]');
-  if (metaButton && Date.parse(preparedMetaConnection?.expiresAt) > Date.now()) metaButton.textContent = 'Continuar na Meta';
   for (const form of root.querySelectorAll('form:has([data-step])')) if (!preservedForms.includes(form)) showWizardStep(form, 0);
   applyTheme();
   revealContent();
@@ -762,6 +844,7 @@ function loadSelectedHistory() {
 function renderRealtime() {
   if (!state || pendingMutations || root.querySelector('form[data-edited]')) return;
   const active = document.activeElement;
+  const drawerFocus = view.menu ? [...root.querySelectorAll('#sidebar button')].indexOf(active) : -1;
   const searchFocused = active?.dataset.action === 'inbox-search';
   const history = root.querySelector('#chat-history');
   const historyPosition = history && history.scrollHeight - history.scrollTop - history.clientHeight > 24
@@ -771,6 +854,7 @@ function renderRealtime() {
   const start = wasTyping ? composer.selectionStart : null;
   const end = wasTyping ? composer.selectionEnd : null;
   render(searchFocused);
+  if (drawerFocus >= 0 && view.menu) root.querySelectorAll('#sidebar button')[drawerFocus]?.focus({ preventScroll: true });
   const nextHistory = root.querySelector('#chat-history');
   if (nextHistory && historyPosition !== null) nextHistory.scrollTop = historyPosition;
   const nextComposer = root.querySelector('#message');
@@ -801,6 +885,8 @@ function acceptProductionState(next) {
     if (modal.open) modal.close();
     locationToView();
     render();
+  } else if (previous && sameActor && !next.mustChangePassword) {
+    showIncomingPop(previous);
   }
   return true;
 }
@@ -935,6 +1021,49 @@ function notify(text,error = false) {
   list.replaceChildren(item);
   setTimeout(() => item.remove(),4500);
 }
+
+function noticeMark(kind, size = 21) {
+  return kind === 'assignment' ? visualMark('headset', 'jade', size) : visualMark('message-circle', 'blue', size);
+}
+
+function showIncomingPop(previous) {
+  const host = document.querySelector('#incoming-pop');
+  const active = new Set(getVisibleConversations(state).filter(item => item.status === 'active' && item.agentId === state.currentUserId).map(item => item.id));
+  const readThrough = state.notificationsReadAt ?? state.notificationReads?.[state.currentUserId];
+  const previousRead = previous.notificationsReadAt ?? previous.notificationReads?.[state.currentUserId];
+  for (const card of [...host.children]) {
+    if (!active.has(card.dataset.conversationId) || (readThrough !== previousRead && Date.parse(card.dataset.at) <= Date.parse(readThrough))) card.remove();
+  }
+  for (const id of seenInboxNotices.keys()) if (!active.has(id)) seenInboxNotices.delete(id);
+  const notices = newPersonalInboxNotices(previous, state).filter(notice =>
+    document.hidden || modal.open || view.selected !== notice.item.id || root.querySelector('.conversation-view')?.dataset.conversationId !== notice.item.id);
+  for (const { item, at, kind, description } of notices.slice(0, 2).reverse()) {
+    const existing = [...host.children].find(card => card.dataset.conversationId === item.id);
+    if (existing?.contains(document.activeElement)) continue;
+    existing?.remove();
+    const department = state.departments.find(department => department.id === item.departmentId);
+    const pop = document.createElement('article');
+    pop.className = 'incoming-pop';
+    pop.dataset.conversationId = item.id;
+    pop.dataset.kind = kind;
+    pop.dataset.at = at;
+    pop.innerHTML = `<button type="button" class="incoming-open" data-action="open-incoming" data-id="${esc(item.id)}">
+      ${noticeMark(kind)}<span class="incoming-copy">
+        <span class="incoming-title">${description}<time datetime="${esc(at)}">${esc(fmtTime(at))}</time></span>
+        <strong>${esc(item.name)}</strong>
+        <span class="incoming-meta">${department ? `<span>${esc(department.name)}</span>` : ''}<span class="incoming-link">Abrir conversa ${icon('chevron', 13)}</span></span>
+      </span></button>
+      <button class="incoming-dismiss" type="button" data-action="dismiss-incoming" aria-label="Dispensar aviso de ${esc(item.name)}">${icon('x',17)}</button>`;
+    host.prepend(pop);
+    function expire() {
+      if (!pop.isConnected) return;
+      if (pop.contains(document.activeElement) || pop.matches(':hover')) setTimeout(expire, 2_000);
+      else pop.remove();
+    }
+    setTimeout(expire, 12_000);
+  }
+  for (const card of [...host.children].slice(2)) if (!card.contains(document.activeElement)) card.remove();
+}
 async function syncProduction(request) {
   const epoch = sessionEpoch;
   ++pendingMutations;
@@ -956,32 +1085,53 @@ function saveDemoState() {
 
 async function update(action) {
   if (isProduction()) return syncProduction(() => productionClient.applyAction(action));
+  const previous = state;
   if (action.type === 'saveQuickReply') state = applyQuickReplyAction(state, action);
   else state = ['saveTopic', 'saveAutomationSettings', 'classifyLead', 'saveCampaign', 'reviewLeadClassification', 'saveLeadConsent'].includes(action.type)
     ? applyAutomationAction(state, action) : applyAction(state, action);
   if (action.type === 'switchUser') {
     profileId = state.currentUserId;
     try { sessionStorage.setItem(sessionKey, profileId); } catch {}
-  } else saveDemoState();
+  } else {
+    saveDemoState();
+    showIncomingPop(previous);
+  }
 }
 
-function notifications() {
-  return collectNotifications(state);
+function notifications({ readOpen = false } = {}) {
+  const notices = collectNotifications(state);
+  const openId = readOpen && view.page === 'inbox' && !document.hidden && !modal.open ? view.selected : null;
+  for (const notice of notices) {
+    if (!isPersonalInboxNotice(notice, state.currentUserId)) continue;
+    const id = notice.item.id;
+    const seen = seenInboxNotices.get(id) ?? {};
+    if (id === openId) {
+      seen[notice.kind] = notice.key;
+      seenInboxNotices.set(id, seen);
+    }
+    if (seen[notice.kind] === notice.key) notice.unread = false;
+  }
+  if (openId) {
+    const card = [...document.querySelectorAll('.incoming-pop')].find(item => item.dataset.conversationId === openId);
+    card?.remove();
+  }
+  return notices;
 }
 
-function renderNotifications() {
-  const notices = notifications();
-  const rows = notices.slice(0, 14).map(({ item, at, description, lead, unread }) => `
+function renderNotifications(personal = false) {
+  const all = notifications();
+  const notices = personal ? [...personalInboxNotices(all, state.currentUserId).values()] : all;
+  const rows = (personal ? notices : notices.slice(0, 14)).map(({ item, at, kind, description, lead, unread }) => `
     <button class="notification-row${unread ? ' notice-unread' : ''}" type="button"
-      data-action="${lead ? 'open-lead' : 'conversation'}" data-id="${esc(item.id)}">
-      ${avatar(item.name, 33)}<span><strong>${esc(item.name)}</strong><small>${description} · ${fmtDate(at)}</small></span>
+      data-action="${personal ? 'open-incoming' : lead ? 'open-lead' : 'conversation'}" data-id="${esc(item.id)}">
+      ${personal ? noticeMark(kind, 18) : avatar(item.name, 33)}<span><strong>${esc(item.name)}</strong><small>${description} · ${fmtDate(at)}</small></span>
       ${unread ? '<i aria-hidden="true"></i><span class="sr-only">Não lida</span>' : ''}
     </button>`).join('');
   return `<div class="dialog-head">
-    <div><h2 id="dialog-title">Notificações</h2><p>Conversas, encaminhamentos e envios que precisam de atenção.</p></div>
+    <div><h2 id="dialog-title">${personal ? 'Para você' : 'Notificações'}</h2>${personal ? '' : '<p>Conversas, encaminhamentos e envios que precisam de atenção.</p>'}</div>
     <button class="icon-button" type="button" data-action="close-modal" aria-label="Fechar">${icon('x')}</button>
   </div><div class="dialog-body">${rows || '<p class="small-empty">Nenhuma notificação recente.</p>'}</div>
-  ${notices.some(notice => notice.unread) ? '<div class="dialog-foot"><button type="button" class="btn btn-secondary" data-action="mark-notifications-read">Marcar todas como lidas</button></div>' : ''}`;
+  ${!personal && notices.some(notice => notice.unread) ? '<div class="dialog-foot"><button type="button" class="btn btn-secondary" data-action="mark-notifications-read">Marcar todas como lidas</button></div>' : ''}`;
 }
 
 async function markNotificationsRead() {
@@ -990,6 +1140,7 @@ async function markNotificationsRead() {
     state.notificationReads = { ...state.notificationReads, [state.currentUserId]: new Date().toISOString() };
     saveDemoState();
   }
+  document.querySelector('#incoming-pop').replaceChildren();
   render();
   if (modal.open && modal.dataset.view === 'notifications') openModal('notifications');
 }
@@ -1020,6 +1171,56 @@ async function encodeProfilePhoto(file) {
   }
 }
 
+function resetProfilePhotoSelection(form) {
+  form.elements.photo.value = '';
+  profilePhotoDrafts.delete(form);
+  const preview = form.querySelector('[data-profile-photo-preview]');
+  preview.removeAttribute('src');
+  preview.hidden = true;
+  form.querySelector('[data-profile-avatar]').hidden = false;
+  form.querySelector('[data-profile-photo-edit]').hidden = true;
+  form.querySelector('[data-action="remove-profile-photo"]').hidden = !currentUser(state)?.avatarUrl;
+  form.querySelector('[data-auth-feedback]').hidden = true;
+  syncFormEdit(form);
+}
+
+async function previewProfilePhoto(input) {
+  const form = input.form;
+  const file = input.files[0];
+  if (!file) { resetProfilePhotoSelection(form); return; }
+  const draft = { file };
+  profilePhotoDrafts.set(form, draft);
+  const preview = form.querySelector('[data-profile-photo-preview]');
+  const avatar = form.querySelector('[data-profile-avatar]');
+  const label = form.querySelector('[data-profile-photo-name]');
+  const save = form.querySelector('[type="submit"]');
+  const isCurrent = () => modal.open && form.isConnected && profilePhotoDrafts.get(form) === draft;
+  preview.hidden = true;
+  avatar.hidden = false;
+  label.textContent = 'Preparando a prévia…';
+  form.querySelector('[data-auth-feedback]').hidden = true;
+  form.querySelector('[data-action="remove-profile-photo"]').hidden = true;
+  form.querySelector('[data-profile-photo-edit]').hidden = false;
+  save.disabled = true;
+  try {
+    draft.data = await encodeProfilePhoto(file);
+    if (!isCurrent()) return;
+    preview.src = `data:image/jpeg;base64,${draft.data}`;
+    preview.hidden = false;
+    avatar.hidden = true;
+    label.textContent = file.name;
+    save.disabled = false;
+  } catch (error) {
+    if (!isCurrent()) return;
+    resetProfilePhotoSelection(form);
+    showFormError(form, error.message);
+  }
+}
+
+function syncProfilePresence(form) {
+  form.querySelector('.account-presence-save').disabled = Boolean(form.dataset.busy) || form.elements.status.value === form.dataset.currentPresence;
+}
+
 async function setProfilePhoto(data) {
   if (isProduction()) await syncProduction(() => productionClient.savePhoto(data));
   else {
@@ -1027,7 +1228,12 @@ async function setProfilePhoto(data) {
     saveDemoState();
   }
   render();
-  if (modal.open && modal.dataset.view === 'profile') openModal('profile', undefined, true);
+  if (modal.open && modal.dataset.view === 'profile') {
+    const actor = currentUser(state);
+    const form = modal.querySelector('[data-form="profile-photo"]');
+    form.querySelector('[data-profile-avatar]').innerHTML = avatar(actor.name, 72, actor.avatarUrl);
+    resetProfilePhotoSelection(form);
+  }
   notify(data ? 'Foto do perfil atualizada.' : 'Foto do perfil removida.');
 }
 
@@ -1076,7 +1282,12 @@ function updateOperationOutcome(form) {
 }
 
 for (const type of ['input', 'change']) document.addEventListener(type, event => {
-  if (modal.contains(event.target)) markFormEdited(event.target);
+  if (modal.contains(event.target)) {
+    markFormEdited(event.target);
+    const form = event.target.form;
+    if (type === 'change' && form?.dataset.form === 'profile-photo') void previewProfilePhoto(event.target);
+    if (form?.matches('[data-current-presence]')) syncProfilePresence(form);
+  }
   for (const feedback of event.target.form?.querySelectorAll('[data-process-feedback]') ?? []) feedback.hidden = true;
   if (type === 'change' && event.target.form?.matches('[data-form="close"],[data-form="transfer"],[data-form="reassignLead"]')) updateOperationOutcome(event.target.form);
 });
@@ -1109,7 +1320,7 @@ function moveWizard(form, direction) {
   steps[next].querySelector('.wizard-step-title')?.focus();
 }
 function openModal(name,id,approved = false) {
-  if (state.mustChangePassword || (isProduction() && name === 'simulate')) return;
+  if (state.mustChangePassword) return;
   if (modal.open && !approved) return requestLeave(() => openModal(name,id,true), { modalOnly: true });
   let html;
   if (name === 'profile') {
@@ -1117,7 +1328,12 @@ function openModal(name,id,approved = false) {
     html = renderAccountProfile(actor, roleText[actor.role], isProduction() ? undefined : state.users);
   }
   else if (isProduction() && name === 'password-change') html = renderPasswordDialog();
-  else if (name === 'notifications') html = renderNotifications();
+  else if (name === 'notifications' || name === 'inbox-notices') html = renderNotifications(name === 'inbox-notices');
+  else if (name === 'support-report' && currentUser(state)?.role === 'admin') html = renderSupportReport({
+    page: activePage()?.[1] ?? 'Visão geral',
+    connected: state.whatsapp?.connected === true,
+    automatic: state.supportReport?.automatic === true,
+  });
   else html = (name === 'quick-reply' ? renderQuickReplyModal(state,id) : '') || renderOperationModal(name,state,id) || renderAdminModal(name,state,id) || renderAutomationModal({ name, id, state, view });
   if (!html) return;
   modal.innerHTML = html;
@@ -1130,6 +1346,53 @@ function openModal(name,id,approved = false) {
   if (heading) modal.setAttribute('aria-labelledby', heading.id);
   if (!modal.open) modal.showModal();
 }
+
+function showDeviceStatus(status, error) {
+  const image = modal.querySelector('[data-device-qr]');
+  const hasCode = status.status === 'qr' && status.expiresAt > Date.now()
+    && /^data:image\/png;base64,[\w+/]+=*$/.test(status.qr ?? '');
+  if (hasCode) {
+    if (image.getAttribute('src') !== status.qr) image.src = status.qr;
+  } else image.removeAttribute('src');
+  image.hidden = !hasCode;
+  modal.querySelector('[data-device-placeholder]').hidden = hasCode;
+  const progress = modal.querySelector('[data-device-progress]');
+  const message = error || (hasCode ? 'Pronto para escanear. O QR Code se renova automaticamente.' : ({
+    idle: 'O QR Code expirou. Gere outro para continuar.',
+    connected: 'Aparelho vinculado com sucesso.',
+    wrong_number: 'O número escaneado é diferente do número de atendimento configurado.',
+    error: 'A conexão foi interrompida. Tente gerar um novo QR Code.',
+  })[status.status] || 'Aguardando o QR Code…');
+  if (progress.textContent !== message) progress.textContent = message;
+  modal.querySelector('[data-action="device-connect"]').hidden = !error && !['idle', 'wrong_number', 'error'].includes(status.status);
+}
+
+async function pairDevice(epoch) {
+  clearTimeout(devicePoll);
+  const progress = modal.querySelector('[data-device-progress]');
+  const isCurrent = () => epoch === sessionEpoch && modal.open && progress?.isConnected;
+  showDeviceStatus({ status: 'connecting' });
+  async function poll(begin = false) {
+    if (!isCurrent()) return;
+    try {
+      const next = await (begin ? productionClient.beginDeviceConnection() : productionClient.deviceConnectionStatus());
+      if (!isCurrent()) return;
+      showDeviceStatus(next);
+      if (['connecting', 'qr'].includes(next.status)) {
+        devicePoll = setTimeout(() => void poll(), 1600);
+      } else if (next.status === 'connected') {
+        const { state: updated } = await productionClient.getState();
+        if (isCurrent()) {
+          acceptProductionState(updated);
+          render();
+        }
+      }
+    } catch (error) {
+      if (isCurrent() && !handleAuthError(error)) showDeviceStatus({}, error.message);
+    }
+  }
+  await poll(true);
+}
 function exportLeads() {
   if (!can(state,'viewLeads')) return;
   const leads = getAdminLeadResults(state, filtersFor('leads'));
@@ -1137,10 +1400,7 @@ function exportLeads() {
   const headers = ['Contato','Departamento','Motivo','Status','Criado em'];
   const labels = {new:'Novo',in_progress:'Em acompanhamento',converted:'Convertido',lost:'Perdido'};
   const rows = leads.map(l => [l.name,state.departments.find(d => d.id === l.departmentId)?.name,state.categories.find(c => c.id === l.categoryId)?.name,labels[l.status] ?? l.status,fmtDate(l.createdAt)]);
-  const cell = value => { const x = String(value ?? ''); return '"' + (/^\s*[=+@-]/.test(x) ? "'" : '') + x.replaceAll('"','""') + '"'; };
-  const href = URL.createObjectURL(new Blob(['\ufeff' + [headers,...rows].map(row => row.map(cell).join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
-  const anchor = document.createElement('a'); anchor.href = href; anchor.download = 'leads-hospital-de-olhos.csv'; anchor.click();
-  setTimeout(() => URL.revokeObjectURL(href),1000);
+  downloadCsv('leads-hospital-de-olhos.csv', [headers, ...rows]);
   notify('Lista de leads exportada.');
 }
 
@@ -1242,6 +1502,7 @@ document.addEventListener('click', async e => {
   if (action === 'retry-startup') { await boot(); return; }
   if (action === 'logout') { await signOut(); return; }
   if (action === 'theme-toggle') { cycleTheme(); return; }
+  if (action === 'auth-password-toggle') { toggleAuthPassword(target); return; }
   if (action === 'password-reset-screen' || action === 'login-screen') {
     if (!isProduction() || state || target.form?.dataset.busy) return;
     const email = target.form?.elements.email?.value;
@@ -1271,6 +1532,7 @@ document.addEventListener('click', async e => {
         break;
       }
       case 'page-section': sectionNavigation.navigate(target.dataset.sectionTarget); break;
+      case 'settings-tab': selectSettingsTab(target); break;
       case 'department-queue':
         if (can(state, 'manageDepartments') && state.departments.some(department => department.id === id)) {
           go('inbox', undefined, 'queued', false, id);
@@ -1325,9 +1587,19 @@ document.addEventListener('click', async e => {
         if (target.closest('.conversation-overflow')) target.closest('.conversation-overflow').open = false;
         openModal(modalName,id); break;
       case 'inbox-filters':
-        view.inboxFilters = !view.inboxFilters; syncInboxFilters();
-        if (view.inboxFilters) root.querySelector('[data-action="inbox-department"]')?.focus({ preventScroll: true });
+        setInboxFilters(!view.inboxFilters, true);
         break;
+      case 'inbox-department': {
+        setInboxFilters(false);
+        if (view.department !== id) {
+          view.department = id;
+          view.selected = null;
+          history.replaceState(null, '', '#inbox');
+          render();
+        }
+        inboxFilterTrigger()?.focus({ preventScroll: true });
+        break;
+      }
       case 'close-modal': requestLeave(() => modal.close(), { modalOnly: true }); break;
       case 'next-conversation': go('inbox', id); break;
       case 'conversation':
@@ -1364,6 +1636,24 @@ document.addEventListener('click', async e => {
         }
         break;
       case 'export-leads': exportLeads(); break;
+      case 'export-operations':
+        if (can(state, 'viewReports') && ['reports', 'dashboard'].includes(view.page)) {
+          exportOperations(state, view.page === 'reports' ? view.reportDays : view.dashboardDays);
+          notify('Relatório exportado.');
+        }
+        break;
+      case 'dismiss-incoming': target.closest('.incoming-pop')?.remove(); break;
+      case 'open-incoming':
+        if (!getVisibleConversations(state).some(item => item.id === id && item.status === 'active' && item.agentId === state.currentUserId)) {
+          target.closest('.incoming-pop')?.remove();
+          notify('Essa conversa já saiu da sua fila.');
+          break;
+        }
+        requestLeave(() => {
+          target.closest('.incoming-pop')?.remove();
+          go('inbox', id, undefined, true);
+        });
+        break;
       case 'classify-lead':
         target.disabled = true;
         try { await update({ type: 'classifyLead', id }); render(); notify('Assunto atualizado. Confira a classificação do lead.'); }
@@ -1382,28 +1672,10 @@ document.addEventListener('click', async e => {
         } finally { target.disabled = false; }
         break;
       }
-      case 'meta-connect': {
-        if (!isProduction()) throw new Error('A conexão oficial fica disponível no servidor publicado.');
-        if (!can(state, 'manageSettings')) return;
-        target.disabled = true;
-        try {
-          if (!preparedMetaConnection || !(Date.parse(preparedMetaConnection.expiresAt) > Date.now())) {
-            preparedMetaConnection = await prepareMetaBusiness({
-              config: state.integrations?.meta,
-              begin: () => productionClient.beginMetaConnection(),
-              complete: value => productionClient.completeMetaConnection(value),
-              onProgress: message => notify(message),
-            });
-            target.textContent = 'Continuar na Meta';
-            return;
-          }
-          const prepared = preparedMetaConnection;
-          preparedMetaConnection = undefined;
-          const completed = prepared.launch();
-          await completed;
-          const { state: next } = await productionClient.getState();
-          if (epoch === sessionEpoch) { acceptProductionState(next); render(); notify('Conexão conferida. O canal permanece em observação até a ativação.'); }
-        } finally { target.disabled = false; }
+      case 'device-connect': {
+        if (!isProduction() || !can(state, 'manageSettings') || !state.integrations?.device?.configured) return;
+        if (!modal.open || modal.dataset.view !== 'whatsapp-setup') openModal('whatsapp-setup');
+        await pairDevice(epoch);
         break;
       }
       case 'reset-admin-filters': resetAdminFilters(); break;
@@ -1412,10 +1684,23 @@ document.addEventListener('click', async e => {
         try { await markNotificationsRead(); }
         finally { target.disabled = false; }
         break;
-      case 'remove-profile-photo':
-        target.disabled = true;
+      case 'remove-profile-photo': {
+        const form = target.form;
+        form.dataset.busy = 'true';
+        form.inert = true;
+        form.setAttribute('aria-busy', 'true');
         try { await setProfilePhoto(null); }
-        finally { target.disabled = false; }
+        finally {
+          delete form.dataset.busy;
+          form.inert = false;
+          form.removeAttribute('aria-busy');
+          if (form.isConnected && modal.open && target.hidden) form.elements.photo.focus({ preventScroll: true });
+        }
+        break;
+      }
+      case 'cancel-profile-photo':
+        resetProfilePhotoSelection(target.form);
+        target.form.elements.photo.focus({ preventScroll: true });
         break;
       case 'add-flow-option': {
         const template = document.querySelector('#flow-option-template');
@@ -1448,15 +1733,25 @@ document.querySelector('.skip').addEventListener('click', e => {
 root.addEventListener('change', e => {
   if (e.target.dataset.adminFilter) { updateAdminFilter(e.target); return; }
   const {action} = e.target.dataset;
+  if (e.target.name === 'routing' && e.target.form?.dataset.form === 'settings') {
+    const oneAtATime = e.target.value === 'fifo';
+    e.target.form.elements.capacity.disabled = oneAtATime;
+    e.target.form.querySelector('[data-routing-capacity]').hidden = oneAtATime;
+  }
   markFormEdited(e.target);
-  if (action === 'inbox-department') { view.department = e.target.value; view.selected = null; if (compactNavigation.matches) view.inboxFilters = false; history.replaceState(null,'','#inbox'); render(); }
-  if (action === 'dashboard-range') { view.dashboardDays = Number(e.target.value); render(); }
+  if (action === 'dashboard-range') { view.dashboardDays = Number(e.target.value); view.dashboardDay = ''; render(); }
+  if (action === 'dashboard-day') {
+    view.dashboardDay = e.target.value;
+    const day = e.target.selectedOptions[0];
+    const output = root.querySelector('[data-dashboard-day-output]');
+    if (day && output) output.textContent = `${day.dataset.received} recebidos · ${day.dataset.closed} encerrados`;
+  }
   if (action === 'report-range') { view.reportDays = Number(e.target.value); render(); }
 });
 function markFormEdited(target) {
   const form = target.form;
   syncFormEdit(form);
-  if (['testClassification', 'draftMessage'].includes(form?.dataset.form)) form.dataset.edited = '';
+  if (['testClassification', 'testIntake', 'draftMessage'].includes(form?.dataset.form)) form.dataset.edited = '';
   if (form?.dataset.form !== 'lead' || target.name !== 'status') return;
   const id = form.elements.id.value;
   if (state.leads.find(lead => lead.id === id)?.status === target.value) {
@@ -1482,6 +1777,29 @@ root.addEventListener('input', e => {
   if (e.target.dataset.action === 'inbox-search' && !e.isComposing) { view.query = e.target.value; view.selected = null; render(true); }
 });
 root.addEventListener('keydown', event => {
+  if (event.target.matches('[data-action="settings-tab"]') && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+    event.preventDefault();
+    const tabs = [...event.target.parentElement.querySelectorAll('[role="tab"]')];
+    const index = tabs.indexOf(event.target);
+    const next = { ArrowLeft: (index + tabs.length - 1) % tabs.length, ArrowRight: (index + 1) % tabs.length, Home: 0, End: tabs.length - 1 };
+    selectSettingsTab(tabs[next[event.key]]);
+    return;
+  }
+  if (!event.isComposing && event.target.matches('[data-action="inbox-filters"]') && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+    event.preventDefault();
+    setInboxFilters(true);
+    return;
+  }
+  if (view.inboxFilters && !event.isComposing && event.target.matches('[data-action="inbox-department"]')) {
+    const options = [...root.querySelectorAll('#inbox-department-panel [role="option"]')];
+    const index = options.indexOf(event.target);
+    const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: options.length - 1 }[event.key];
+    if (typeof next === 'number') {
+      event.preventDefault();
+      focusInboxDepartment(options[Math.max(0, Math.min(next, options.length - 1))]);
+    } else if (event.key === 'Tab') setInboxFilters(false, true);
+    return;
+  }
   if (!root.querySelector('#quick-reply-picker')?.hidden && root.querySelector('#quick-reply-picker')) {
     const choices = [...root.querySelectorAll('.quick-reply-choice')];
     if (event.target.matches('[data-quick-reply-search]') && event.key === 'Enter' && !event.isComposing) {
@@ -1509,6 +1827,7 @@ root.addEventListener('keydown', event => {
 });
 document.addEventListener('pointerdown', event => {
   if (root.querySelector('#quick-reply-picker:not([hidden])') && !event.target.closest('.quick-reply-anchor')) showQuickReplies(false);
+  if (view.inboxFilters && !event.target.closest('#inbox-department-panel, [data-action="inbox-filters"]')) setInboxFilters(false);
 });
 root.addEventListener('compositionend', e => {
   if (e.target.matches('[data-quick-reply-search]')) fillQuickReplies(e.target.value);
@@ -1516,6 +1835,11 @@ root.addEventListener('compositionend', e => {
   if (e.target.dataset.action === 'inbox-search') { view.query = e.target.value; view.selected = null; render(true); }
 });
 modal.addEventListener('click', e => { if (e.target === modal) requestLeave(() => modal.close(), { modalOnly: true }); });
+modal.addEventListener('close', () => {
+  if (modal.open || modal.dataset.view !== 'whatsapp-setup') return;
+  clearTimeout(devicePoll);
+  modal.querySelector('[data-device-qr]')?.removeAttribute('src');
+});
 document.addEventListener('submit', async e => {
   const form = e.target;
   if (form.matches('[data-admin-filter-form]')) { e.preventDefault(); return; }
@@ -1528,7 +1852,7 @@ document.addEventListener('submit', async e => {
   const submit = e.submitter ?? form.querySelector('button[type="submit"]');
   const authForm = ['login', 'password-reset', 'password-change'].includes(kind);
   if (authForm ? !isProduction() : (!state || state.mustChangePassword)) return;
-  if (isProduction() && (kind === 'simulate' || kind === 'profile')) return;
+  if (isProduction() && kind === 'profile') return;
   if (kind === 'reply' && !replyDrafts.begin(v.id)) return;
   form.dataset.busy = 'true';
   if (tracksEdits(form)) { form.inert = true; form.setAttribute('aria-busy', 'true'); }
@@ -1547,19 +1871,32 @@ document.addEventListener('submit', async e => {
   const openBefore = modal.open;
   const id = v.id;
   const epoch = sessionEpoch;
-  let followId, switchProfile = false;
+  let switchProfile = false;
+  let profileSaveComplete = false;
   const actions = {
+    'support-report': async () => {
+      if (currentUser(state)?.role !== 'admin' || !state.whatsapp?.connected) throw new Error('O WhatsApp do hospital ainda está desconectado.');
+      const page = activePage()?.[1] ?? 'Visão geral';
+      const description = v.description?.trim() ?? '';
+      if (description.length < 8 || description.length > 600) throw new Error('Descreva o problema com 8 a 600 caracteres.');
+      const link = form.querySelector('[data-support-fallback]');
+      link.href = `https://wa.me/${SUPPORT_WHATSAPP}?text=${encodeURIComponent(supportMessage(page, description))}`;
+      link.hidden = true;
+      if (!state.supportReport?.automatic) {
+        link.click();
+        return;
+      }
+      try {
+        await productionClient.reportProblem({ requestId: v.requestId, page, description });
+      } catch (error) {
+        if ([404, 409].includes(error.status)) link.hidden = false;
+        throw error;
+      }
+      return 'Reporte na fila de envio do WhatsApp.';
+    },
     quickReply: async () => {
       await update({ type: 'saveQuickReply', quickReply: { id: id || undefined, title: v.title, shortcut: v.shortcut, body: v.body, departmentIds: fd.getAll('departmentIds'), active: v.active === 'true' } });
       return 'Mensagem rápida salva.';
-    },
-    simulate: async () => {
-      const digits = value => String(value ?? '').replace(/\D/g,'');
-      const existing = state.conversations.find(c => c.status !== 'closed' && digits(c.phone) === digits(v.phone));
-      const before = new Set(state.conversations.map(c => c.id));
-      await update({type:'receive',name:v.name,phone:v.phone,optionId:v.optionId === 'fallback' ? undefined : v.optionId,text:v.text});
-      followId = existing?.id ?? state.conversations.find(c => !before.has(c.id))?.id;
-      return existing ? 'Mensagem adicionada ao atendimento de teste.' : 'Atendimento de teste criado.';
     },
     reply: async () => {
       await update({type:'reply',id,text:v.text});
@@ -1581,7 +1918,14 @@ document.addEventListener('submit', async e => {
     department: async () => { await update({type:'saveDepartment',department:{...v,active:v.active === 'true'}}); return 'Departamento salvo.'; },
     category: async () => { await update({type:'saveCategory',category:{...v,active:v.active === 'true'}}); return 'Motivo salvo.'; },
     flow: async () => { const ids=fd.getAll('optionId'), departments=fd.getAll('optionDepartmentId'); await update({type:'saveFlow',flow:{welcome:v.welcome,afterHours:v.afterHours,fallbackDepartmentId:v.fallbackDepartmentId,options:fd.getAll('optionLabel').map((label,i) => ({id:ids[i],label,departmentId:departments[i]}))}}); return 'Fluxo de pré-atendimento salvo.'; },
-    settings: async () => { await update({type:'saveSettings',settings:{...v,capacity:Number(v.capacity),slaMinutes:Number(v.slaMinutes)}}); return 'Preferências salvas.'; },
+    settings: async () => {
+      await update({ type: 'saveSettings', settings: { routing: v.routing, ...(v.capacity !== undefined && { capacity: Number(v.capacity) }) } });
+      return 'Distribuição salva.';
+    },
+    'settings-sla': async () => {
+      await update({ type: 'saveSettings', settings: { slaMinutes: Number(v.slaMinutes) } });
+      return 'Meta de resposta salva.';
+    },
     lead: async () => { await update({type:'updateLead',id,status:v.status}); return 'Lead atualizado.'; },
     reassignLead: async () => {
       await update({type:'reassignLead',id,departmentId:v.departmentId,expectedDepartmentId:v.expectedDepartmentId,notes:v.notes});
@@ -1623,26 +1967,47 @@ document.addEventListener('submit', async e => {
       if (output) { output.hidden = false; output.textContent = message; }
       else notify(message);
     },
+    testIntake: async () => {
+      const { result, aiAvailable } = await productionClient.testIntake(v.text);
+      const output = form.querySelector('[data-intake-result]');
+      output.textContent = result ? `${result.departmentName} · ${result.optionLabel} · ${result.source === 'deepseek' ? 'Confirmado pela DeepSeek' : 'Regra local'}`
+        : aiAvailable ? 'Sem destino confirmado. A central apresenta o menu inicial.' : 'A DeepSeek está indisponível e as regras locais não encontraram um destino.';
+    },
+    saveIntakeRule: async () => {
+      const phrases = v.phrases.split(/\r?\n/).map(phrase => phrase.trim()).filter(Boolean);
+      await update({ type: 'saveIntakeRule', rule: { optionId: v.id, phrases } });
+      return 'Exemplos de encaminhamento salvos.';
+    },
   };
   try {
     if (kind === 'profile-photo') {
-      const photo = await encodeProfilePhoto(v.photo);
-      if (epoch === sessionEpoch) await setProfilePhoto(photo);
+      const draft = profilePhotoDrafts.get(form);
+      const photo = draft?.file === form.elements.photo.files[0] && draft?.data ? draft.data : await encodeProfilePhoto(v.photo);
+      if (epoch === sessionEpoch) {
+        await setProfilePhoto(photo);
+        profileSaveComplete = true;
+      }
       return;
     }
     if (!actions[kind]) return;
     const message = await actions[kind]();
     if (epoch !== sessionEpoch) return;
-    if (['testClassification', 'draftMessage'].includes(kind)) { delete form.dataset.edited; return; }
+    if (['testClassification', 'testIntake', 'draftMessage'].includes(kind)) { delete form.dataset.edited; return; }
     formEdits.saved(form);
     delete form.dataset.edited;
+    if (kind === 'presence' && form.matches('[data-current-presence]') && modal.open && modal.contains(form)) {
+      form.dataset.currentPresence = currentUser(state).status;
+      render();
+      profileSaveComplete = true;
+      if (message) notify(message);
+      return;
+    }
     if (kind === 'lead' && leadDrafts.get(id) === v.status) leadDrafts.delete(id);
     if (openBefore && modal.contains(form)) modal.close();
     if (switchProfile) {
       clearAdminSession();
       go(currentUser(state).role === 'agent' ? 'inbox' : 'dashboard', undefined, undefined, true);
     }
-    else if (followId) go('inbox',followId);
     else render();
     if (kind === 'reply') {
       const composer = root.querySelector('#message');
@@ -1654,7 +2019,12 @@ document.addEventListener('submit', async e => {
   } finally {
     delete form.dataset.busy;
     form.inert = false; form.removeAttribute('aria-busy');
-    if (submit) submit.disabled = false;
+    if (form.matches('[data-current-presence]')) syncProfilePresence(form);
+    else if (submit) submit.disabled = false;
+    if (profileSaveComplete && modal.open && modal.contains(form)) {
+      const control = kind === 'profile-photo' ? form.elements.photo : form.querySelector('input[name="status"]:checked');
+      control?.focus({ preventScroll: true });
+    }
     if (kind === 'reply' && epoch === sessionEpoch) {
       replyDrafts.finish(id);
       const composer = root.querySelector('#message');

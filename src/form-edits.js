@@ -1,4 +1,4 @@
-const transient = new Set(['reply', 'lead', 'login', 'password-reset', 'testClassification', 'draftMessage']);
+const transient = new Set(['reply', 'lead', 'login', 'password-reset', 'testClassification', 'testIntake', 'draftMessage']);
 export const tracksEdits = form => Boolean(form?.dataset.form) && !transient.has(form.dataset.form);
 
 export function formFingerprint(entries) {

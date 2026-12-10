@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { setTimeout as wait } from 'node:timers/promises';
 import { WhatsAppSendError } from './whatsapp.mjs';
 import { campaignLeadFingerprint } from './campaigns.mjs';
 
@@ -28,6 +29,10 @@ export function createOutbox(db, client, {
   onError = () => console.error('Falha ao processar a fila de envio do WhatsApp.'),
   campaignsEnabled = false,
   campaignRoutingConfirmed = false,
+  campaignIntervalMs = 0,
+  typingDelayMs = 1_200,
+  available = () => true,
+  preferPhone = false,
 } = {}) {
   const meta = db.doc('hospitalOperations/main');
   const jobs = meta.collection('whatsappOutbox');
@@ -105,6 +110,8 @@ export function createOutbox(db, client, {
       let blocked;
       if (channel?.generation && job.channelGeneration !== channel.generation) {
         blocked = { status: 'cancelled', reason: 'channel_changed' };
+      } else if (job.supportExpiresAt && job.supportExpiresAt <= date) {
+        blocked = { status: 'cancelled', reason: 'whatsapp_window_closed' };
       } else {
         const recipient = job.phone || job.to;
         const owner = typeof recipient === 'string' && recipient
@@ -147,6 +154,11 @@ export function createOutbox(db, client, {
         await writeDelivery(tx, ref, job, next, metadata);
         return suppressed;
       }
+      const paced = job.kind === 'template' && campaignIntervalMs > 0;
+      if (paced && metadata.nextCampaignSendAt > date) {
+        tx.update(ref, { nextAttemptAt: metadata.nextCampaignSendAt });
+        return null;
+      }
       const next = { ...job };
       delete next.nextAttemptAt;
       next.status = 'sending';
@@ -156,6 +168,7 @@ export function createOutbox(db, client, {
       next.updatedAt = date;
       if (job.campaignId) await writeDelivery(tx, ref, job, next, metadata);
       else tx.set(ref, next);
+      if (paced) tx.update(meta, { nextCampaignSendAt: iso(Date.parse(date) + campaignIntervalMs) });
       return next;
     });
   }
@@ -186,17 +199,44 @@ export function createOutbox(db, client, {
     });
   }
 
+  async function confirmAutomaticReply(ref, claimed) {
+    return db.runTransaction(async tx => {
+      const [metadata, job, owner] = (await Promise.all([
+        tx.get(meta), tx.get(ref), tx.get(owners.doc(createHash('sha256').update(claimed.phone || claimed.to).digest('hex'))),
+      ])).map(snapshot => snapshot.data());
+      if (job?.status !== 'sending' || job.leaseToken !== claimed.leaseToken) return false;
+      const channel = metadata?.whatsappChannel;
+      const date = iso(now());
+      let reason;
+      if (!metadata || (channel && (channel.mode !== 'active' || channel.generation !== job.channelGeneration))) reason = 'channel_changed';
+      else if (owner?.owned === false) reason = 'not_thread_owner';
+      else if (job.supportExpiresAt && job.supportExpiresAt <= date) reason = 'whatsapp_window_closed';
+      if (!reason) return true;
+      const status = reason === 'not_thread_owner' ? 'owner_blocked' : 'cancelled';
+      await writeDelivery(tx, ref, job, { ...removeLease(job), status, updatedAt: date,
+        lastError: { code: status === 'owner_blocked' ? 131070 : null, httpStatus: null, reason } }, metadata);
+      return false;
+    });
+  }
+
   async function dispatch(ref) {
+    if (!available()) return false;
     const job = await claim(ref);
     if (!job) return false;
     if (job === suppressed) return true;
     let result;
     try {
       const options = { callbackData: ref.id };
+      const recipient = preferPhone && job.phone ? job.phone : job.to;
+      if (job.kind !== 'template' && job.attempts === 1 && job.typingMessageId && client.showTyping) {
+        const shown = await Promise.resolve().then(() => client.showTyping(job.typingMessageId)).catch(() => false);
+        if (shown) await wait(typingDelayMs);
+        if (!await confirmAutomaticReply(ref, job)) return true;
+      }
       if (job.kind === 'menu') {
-        result = await client.sendMenu(job.to, { body: job.body, options: job.options }, options);
+        result = await client.sendMenu(recipient, { body: job.body, options: job.options }, options);
       } else if (job.kind === 'text') {
-        result = await client.sendText(job.to, job.body, options);
+        result = await client.sendText(recipient, job.body, options);
       } else if (job.kind === 'template') {
         result = await client.sendTemplate(job.to, job.template, options);
       } else {
@@ -211,6 +251,7 @@ export function createOutbox(db, client, {
   }
 
   async function runBatch() {
+    if (!available()) return false;
     const expired = await expireLeases();
     if (observedPaused) {
       const channel = await db.runTransaction(async (tx) => (await tx.get(meta)).data()?.whatsappChannel, { readOnly: true });

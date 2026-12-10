@@ -5,6 +5,8 @@ import { normalizeInboundMedia } from './whatsapp.mjs';
 import { applyAutomationAction, attachLeadClassification, classifyText, normalizeAutomation } from '../src/automation.js';
 import { applyQuickReplyAction } from '../src/quick-replies.js';
 import { signedWhatsAppText } from '../src/message-signature.js';
+import { SUPPORT_WHATSAPP, supportMessage } from '../src/support-report.js';
+import { intakePlan } from './intake-routing.mjs';
 
 const DAY = 86_400_000;
 const MAX_PHOTO_BYTES = 512 * 1024;
@@ -110,7 +112,7 @@ function jpegBytes(photo) {
   return bytes;
 }
 
-export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, renewAfterMs = 60_000, readCacheMs = 1000, classifier } = {}) {
+export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, renewAfterMs = 60_000, readCacheMs = 1000, classifier, routeIntake, automaticTyping = false } = {}) {
   const meta = db.doc('hospitalOperations/main');
   const collection = (name) => meta.collection(name);
   const users = collection('users');
@@ -123,6 +125,7 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
   const audit = collection('audit');
   const processed = collection('processedMessages');
   const intake = collection('pendingIntake');
+  const intakeEvidence = collection('intakeEvidence');
   const pendingEchoes = collection('pendingEchoes');
   const outbox = collection('whatsappOutbox');
   const threadOwners = collection('whatsappThreadOwners');
@@ -257,14 +260,22 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
     });
   }
 
-  async function configureChannelMode(mode) {
+  async function configureChannelMode(mode, transport = 'meta') {
     if (!['active', 'observe'].includes(mode)) invalid('Modo do canal inválido.');
     return db.runTransaction(async transaction => {
       const metadata = requireMetadata(await transaction.get(meta));
-      if (metadata.whatsappChannel?.mode === mode) return metadata.whatsappChannel;
-      const channel = { mode, generation: randomUUID(), changedAt: iso(clock()) };
+      if (metadata.whatsappChannel?.mode === mode && (metadata.whatsappChannel.transport ?? 'meta') === transport) return metadata.whatsappChannel;
+      const channel = { mode, transport, generation: randomUUID(), changedAt: iso(clock()) };
       transaction.update(meta, { whatsappChannel: channel, revision: metadata.revision + 1 });
       return channel;
+    });
+  }
+
+  async function publishDeviceConnection(connected) {
+    return db.runTransaction(async transaction => {
+      const metadata = requireMetadata(await transaction.get(meta));
+      if (metadata.whatsappChannel?.transport !== 'device' || metadata.whatsappDeviceConnected === connected) return;
+      transaction.update(meta, { whatsappDeviceConnected: connected, revision: metadata.revision + 1 });
     });
   }
 
@@ -296,6 +307,36 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
   function profileRef(actorId) {
     if (!validId(actorId) || actorId === SYSTEM) requireProfile(undefined);
     return users.doc(actorId);
+  }
+
+  async function queueSupportReport(actorId, { requestId, page, description }, { sessionId } = {}) {
+    if (!/^[a-f0-9-]{36}$/.test(requestId) || !/^[\p{L}\p{N} .&-]{1,50}$/u.test(page)
+      || text(description).length < 8 || description.length > 600) invalid('Descreva o problema com 8 a 600 caracteres.');
+    const job = outbox.doc(digest(JSON.stringify(['support', actorId, requestId])));
+    return db.runTransaction(async transaction => {
+      if (sessionId) requireRegistered(await transaction.get(sessionRef(sessionId)), actorId);
+      const actor = requireSession(documentData(await transaction.get(profileRef(actorId))));
+      if (actor.role !== 'admin') throw new StoreError('forbidden', 403, 'Reporte disponível para a administração.');
+      if ((await transaction.get(job)).exists) return;
+      const metadata = requireMetadata(await transaction.get(meta));
+      const now = clock();
+      if (!metadata.whatsappLastInboundAt || metadata.whatsappChannel?.mode !== 'active') {
+        throw new StoreError('channel_unavailable', 409, 'O canal ainda não está liberado para envio.');
+      }
+      const [records, pending, owner] = await Promise.all([
+        customerRecords(transaction, conversations, SUPPORT_WHATSAPP, SUPPORT_WHATSAPP),
+        transaction.get(intake.doc(digest(SUPPORT_WHATSAPP))),
+        transaction.get(ownershipRef(SUPPORT_WHATSAPP, SUPPORT_WHATSAPP)),
+      ]);
+      if (owner.data()?.owned === false) throw new StoreError('thread_not_owned', 409, 'O contato de suporte está em outro provedor.');
+      const inbound = Math.max(0, ...[pending.data()?.at, ...records.map(item => item.lastInboundAt)]
+        .map(value => Date.parse(value)).filter(value => Number.isFinite(value) && value <= now));
+      const expires = inbound + DAY;
+      if (expires <= now) throw new StoreError('whatsapp_window_closed', 409, 'A janela de envio ao suporte está fechada. Abra a conversa no WhatsApp.');
+      transaction.create(job, outboxData('text', SUPPORT_WHATSAPP, supportMessage(page, description), iso(now), {
+        ...channelFields(metadata), phone: SUPPORT_WHATSAPP, supportExpiresAt: iso(expires),
+      }));
+    });
   }
 
   async function read(actorId, { sessionId } = {}) {
@@ -537,10 +578,12 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
   }
 
   async function receiveWhatsapp(action) {
-    const { recipient, phone, eventRef } = whatsappEvent(action);
+    const { externalId, recipient, phone, eventRef } = whatsappEvent(action);
     const recipientRef = intake.doc(digest(recipient));
     const phoneRef = phone && phone !== recipient ? intake.doc(digest(phone)) : null;
-    return db.runTransaction(async (transaction) => {
+    let inferredId;
+    let inferencePlan;
+    const persist = () => db.runTransaction(async (transaction) => {
       const now = clock();
       const at = iso(now);
       const inboundAt = firstMessageAt(action.externalAt, now);
@@ -559,6 +602,18 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
       const existing = matchingConversation(state.conversations, recipient, phone);
       const activePending = [pending, alias].find((snapshot) => snapshot?.exists
         && Date.parse(snapshot.data().storedAt) > now - DAY);
+      const explicitId = text(action.optionId);
+      const body = text(action.text).slice(0, 4096);
+      const numeric = /^[1-9]\d?$/.test(body) ? Number(body) : 0;
+      const selectedId = explicitId || metadata.flow.options[numeric - 1]?.id;
+      const media = normalizeInboundMedia(action.media);
+      const newIntake = maySend && !existing && Date.parse(inboundAt) > now - DAY;
+      if (routeIntake && inferredId === undefined && newIntake && !selectedId && !numeric && !media && body) {
+        return { plan: intakePlan(state) };
+      }
+      const inferred = newIntake && !selectedId && inferredId && isDeepStrictEqual(inferencePlan, intakePlan(state)) && metadata.flow.options.find(option => option.id === inferredId
+        && state.departments.some(department => department.id === option.departmentId && department.active));
+      const optionId = selectedId || inferred?.id;
       // Menu expiry controls whether to start a fresh intake. It must not
       // discard patient context that has not reached a conversation yet.
       const retained = new Map();
@@ -573,14 +628,16 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
         }
       }
       const pendingMessages = [...retained.values()].sort((left, right) => left.at.localeCompare(right.at));
-      const optionId = text(action.optionId);
-      const body = text(action.text).slice(0, 4096);
-      const media = normalizeInboundMedia(action.media);
       const name = text(action.name).slice(0, 120) || 'Contato do WhatsApp';
       const update = { whatsappLastInboundAt: at };
+      const responseFields = {
+        ...channelFields(metadata), ...(phone && { phone }),
+        supportExpiresAt: iso(Date.parse(inboundAt) + DAY),
+        ...(automaticTyping && { typingMessageId: externalId }),
+      };
       transaction.create(eventRef, { receivedAt: at });
 
-      if (maySend && !existing && !activePending && !optionId && Date.parse(inboundAt) > now - DAY) {
+      if (newIntake && !activePending && !optionId) {
         transaction.set(recipientRef, {
           storedAt: at, text: body || 'Mensagem recebida.', at: inboundAt, ...(media && { media }),
           ...(pendingMessages.length && { previousMessages: pendingMessages }),
@@ -588,17 +645,16 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
         if (alias?.exists) transaction.delete(phoneRef);
         transaction.create(outbox.doc(randomUUID()), outboxData('menu', recipient, metadata.flow.welcome, at, {
           options: metadata.flow.options.map(({ id, label }) => ({ id, label })),
-          ...channelFields(metadata), ...(phone && { phone }),
+          ...responseFields,
         }));
         const revision = metadata.revision + 1;
         transaction.update(meta, { ...update, revision });
         return { revision };
       }
 
-      const numericChoice = /^[1-9]\d?$/.test(body) ? Number(body) : 0;
       const next = perform(state, {
         type: 'receive', name, phone, text: body || 'Mensagem recebida.',
-        optionId: optionId || metadata.flow.options[numericChoice - 1]?.id,
+        optionId,
       }, {
         at,
         whatsapp: {
@@ -608,6 +664,12 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
         },
       });
       const subject = matchingConversation(next.conversations, recipient, phone);
+      if (inferred) {
+        subject.intakeOptionId = inferred.id;
+        const department = state.departments.find(item => item.id === subject.departmentId);
+        transaction.create(outbox.doc(randomUUID()), outboxData('text', recipient,
+          `Recebemos sua mensagem. Encaminhamos seu atendimento para ${department.name}.`, at, responseFields));
+      }
       if (ownership) {
         subject.threadOwned = ownership.owned;
         subject.threadOwnershipAt = ownership.at;
@@ -623,6 +685,14 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
       if (alias?.exists) transaction.delete(phoneRef);
       return { revision: writeState(transaction, state, next, update) };
     });
+    const result = await persist();
+    if (!result.plan) return result;
+    // The provider call happens outside the retryable transaction. The second
+    // pass rechecks the conversation, ownership and saved menu before committing.
+    inferencePlan = result.plan;
+    try { inferredId = await routeIntake(text(action.text).slice(0, 4096), inferencePlan) || null; }
+    catch { inferredId = null; }
+    return persist();
   }
 
   async function act(actorId, action, { allowCreateWithId = false, sessionId } = {}) {
@@ -634,7 +704,7 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
     }
     const actorRef = profileRef(actorId);
     if (action?.type === 'saveQuickReply') return actQuickReply(actorId, action, { sessionId });
-    if (['saveTopic', 'saveAutomationSettings', 'classifyLead', 'saveCampaign', 'reviewLeadClassification', 'saveLeadConsent'].includes(action?.type)) {
+    if (['saveTopic', 'saveIntakeRule', 'saveAutomationSettings', 'classifyLead', 'saveCampaign', 'reviewLeadClassification', 'saveLeadConsent'].includes(action?.type)) {
       return actAutomation(actorId, action, { sessionId });
     }
     if (!action || !Object.hasOwn(actionPermissions, action.type)) invalid('Ação indisponível na operação.');
@@ -679,6 +749,16 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
       }
       const next = perform(state, action, { at, allowCreateWithId: action.type === 'saveUser' && allowCreateWithId });
       createdLeads = action.type === 'close' ? next.leads.filter(lead => !state.leads.some(previous => previous.id === lead.id)).map(lead => lead.id) : [];
+      if (action.type === 'close' && validId(subject.intakeOptionId)) {
+        const ref = intakeEvidence.doc(subject.intakeOptionId);
+        const previous = documentData(await transaction.get(ref))?.departments ?? [];
+        const counts = new Map(previous.map(({ id, count }) => [id, count]));
+        counts.set(subject.departmentId, (counts.get(subject.departmentId) ?? 0) + 1);
+        const departments = [...counts].map(([id, count]) => ({ id, count })).sort((a, b) => b.count - a.count).slice(0, 50);
+        const total = departments.reduce((sum, row) => sum + row.count, 0);
+        const suggestedDepartmentId = total >= 5 && departments[0].count / total >= 0.8 ? departments[0].id : null;
+        transaction.set(ref, { departments, suggestedDepartmentId, updatedAt: at });
+      }
       if (action.type === 'reply') {
         const outboxRef = outbox.doc(randomUUID());
         const message = next.conversations.find((item) => item.id === action.id).messages.at(-1);
@@ -714,7 +794,7 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
       ]);
       const topics = automation.topics.filter(topic => topic.active && sectors.some(sector => sector.id === topic.departmentId && sector.active));
       const message = messages.find(item => item.from === 'patient' && !item.media);
-      return { lead, automation: metadata.automation, settings: automation.settings, topics, text: message?.text ?? '' };
+      return { lead, automation: metadata.automation, settings: { ...automation.settings, provider: 'rules' }, topics, text: message?.text ?? '' };
     }, { readOnly: true });
     if (!input) return;
     const result = classifier ? await classifier.classify({ text: input.text, topics: input.topics, settings: input.settings })
@@ -786,7 +866,8 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
     const conversation = await readConversation(actorId, lead.conversationId, { sessionId });
     const message = [...conversation.messages].reverse().find(item => item.from === 'patient' && !item.media);
     const topics = automation.topics.filter(topic => topic.active && snapshot.departments.some(department => department.active && department.id === topic.departmentId));
-    const result = classifier ? await classifier.classify({ text: message?.text ?? '', topics, settings: automation.settings }) : classifyText(message?.text ?? '', topics);
+    const settings = { ...automation.settings, provider: 'rules' };
+    const result = classifier ? await classifier.classify({ text: message?.text ?? '', topics, settings }) : classifyText(message?.text ?? '', topics);
     await db.runTransaction(async transaction => {
       const metadata = requireMetadata(await transaction.get(meta));
       if (sessionId) requireRegistered(await transaction.get(sessionRef(sessionId)), actorId);
@@ -865,7 +946,7 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
   return {
     init, read, act, getUser, readConversation, readMedia, setPasswordChanged, subscribe,
     registerSession, getSession, endSession, renewPresence,
-    configureChannelMode,
+    configureChannelMode, publishDeviceConnection, queueSupportReport,
     classifyLead,
     setProfilePhoto, getProfilePhoto, markNotificationsRead,
   };

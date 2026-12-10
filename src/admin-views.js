@@ -1,6 +1,6 @@
 import { can, getMetrics, getVisibleLeads } from './operations.js';
 import { avatar, badge, esc, fmtDate, icon, icon3d, selectOptions, wizardForm } from './ui.js';
-import { renderSectionArt } from './page-identity.js';
+import { departmentMark, visualMark } from './page-identity.js';
 import { departmentDependencies } from './processes.js';
 
 const roles = {
@@ -38,13 +38,9 @@ function modalButton(label, glyph, name, id = '', primary = false) {
 }
 
 function adminHeader(title, description, actions = '') {
-  const page = { 'Usuários e equipe': 'team', 'Perfis e permissões': 'roles', 'Departamentos': 'departments', 'Pré-atendimento': 'flow', 'Motivos de encerramento': 'categories', 'Leads': 'leads', 'Relatórios': 'reports', 'WhatsApp Business': 'whatsapp', 'Configurações': 'settings', 'Auditoria': 'audit' }[title];
   return `<header class="page-head admin-header">
-    <div class="section-heading">${renderSectionArt(page)}
-    <div class="admin-header-copy">
-      <h1>${esc(title)}</h1>
-      <p class="page-description">${esc(description)}</p>
-    </div></div>
+    <h1 class="sr-only">${esc(title)}</h1>
+    <p class="page-description">${esc(description)}</p>
     ${actions ? `<div class="page-actions">${actions}</div>` : ''}
   </header>`;
 }
@@ -152,8 +148,8 @@ function field(label, control, hint = '') {
 }
 
 function stats(values) {
-  return `<dl class="admin-report-metrics" aria-label="Indicadores do período">${values.map(([label, value, description]) => `
-    <div><dt>${label}</dt><dd><strong>${value}</strong><small>${description}</small></dd></div>`).join('')}</dl>`;
+  return `<dl class="admin-report-metrics" aria-label="Indicadores do período">${values.map(([label, value, description, glyph, tone]) => `
+    <div><dt>${visualMark(glyph, tone, 20)}<span>${label}</span></dt><dd><strong>${value}</strong><small>${description}</small></dd></div>`).join('')}</dl>`;
 }
 
 function guide(title, glyph, steps) {
@@ -205,10 +201,10 @@ function team(state, { filters }) {
     `${modalButton('Novo usuário', 'plus', 'user', '', true)}
       <button class="admin-text-action" type="button" data-page="roles">${icon('shield', 15)} Perfis e permissões</button>`) +
     `<dl class="admin-team-overview" aria-label="Resumo da equipe">${[
-      ['Acessos ativos', state.users.filter(user => user.active).length, 'users'],
-      ['Disponíveis agora', available, 'headset'],
-      ['Em pausa', state.users.filter(user => user.active && user.status === 'away').length, 'clock'],
-    ].map(([label, value, glyph]) => `<div><dt><span>${icon3d(glyph, 34)}</span>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>` +
+      ['Acessos ativos', state.users.filter(user => user.active).length, 'users', 'blue'],
+      ['Disponíveis agora', available, 'headset', 'jade'],
+      ['Em pausa', state.users.filter(user => user.active && user.status === 'away').length, 'clock', 'sand'],
+    ].map(([label, value, glyph, tone]) => `<div><dt>${visualMark(glyph, tone, 21)}${label}</dt><dd>${value}</dd></div>`).join('')}</dl>` +
     `<section class="admin-register" aria-label="Usuários cadastrados">
       ${filterToolbar(controls, count)}${filterResults(count, contents)}
     </section>`;
@@ -225,8 +221,9 @@ function permissionCell(allowed, scope) {
 }
 
 function permissions() {
-  const cards = Object.values(roles).map(([label, , glyph, description]) => `<section class="admin-role">
-    <div class="admin-role-heading"><span class="admin-role-art">${icon3d(glyph === 'inbox' ? 'headset' : glyph, 42)}</span><h2>${label}</h2></div>
+  const tones = { admin: 'violet', supervisor: 'blue', agent: 'jade' };
+  const cards = Object.entries(roles).map(([role, [label, , glyph, description]]) => `<section class="admin-role">
+    <div class="admin-role-heading">${visualMark(glyph === 'inbox' ? 'headset' : glyph, tones[role], 25)}<h2>${label}</h2></div>
     <p>${description}</p>
   </section>`).join('');
   const access = [
@@ -259,14 +256,14 @@ function departments(state, { filters }) {
     const active = state.conversations.filter((item) => item.departmentId === department.id && item.status === 'active').length;
     const queued = state.conversations.filter((item) => item.departmentId === department.id && item.status === 'queued').length;
     return `<li class="admin-department-entry" style="--department-color:${colorValue(department.color)}">
-      <div class="admin-department-top"><span class="admin-department-swatch" aria-hidden="true">${icon3d('building', 42)}</span>
+      <div class="admin-department-top">${departmentMark(department, 26)}
         <div class="admin-department-title"><h2>${esc(department.name)}</h2>${department.description ? `<p>${esc(department.description)}</p>` : ''}</div>
       </div>
       <div class="admin-department-status">${department.active ? badge('Ativo', 'green') : badge('Inativo', 'gray')}</div>
       <dl class="admin-department-counts">
-        <div><dt>Equipe</dt><dd>${members}</dd></div>
-        <div><dt>Em curso</dt><dd>${active}</dd></div>
-        <div><dt>Na fila</dt><dd>${queued}</dd></div>
+        <div><dt>${icon('users', 14)} Equipe</dt><dd>${members}</dd></div>
+        <div><dt>${icon('headset', 14)} Em curso</dt><dd>${active}</dd></div>
+        <div><dt>${icon('clock', 14)} Na fila</dt><dd>${queued}</dd></div>
       </dl>
       <div class="admin-department-action">${button('Ver fila', 'inbox', `data-action="department-queue" data-id="${esc(department.id)}" aria-label="Ver fila de ${esc(department.name)}"`)}${modalButton('Editar', 'edit', 'department', department.id)}</div>
     </li>`;
@@ -361,8 +358,17 @@ function leads(state, { filters }) {
   const visible = getVisibleLeads(state);
   const filtered = getAdminLeadResults(state, filters);
   const scope = getAdminLeadResults(state, { ...filters, status: '' });
-  const stages = [['', 'Todos', 'layers'], ['new', 'Novos', 'inbox'], ['in_progress', 'Em andamento', 'clock'], ['converted', 'Convertidos', 'check-circle'], ['lost', 'Não convertidos', 'x']];
-  const stageNavigation = `<div class="lead-stage-nav" role="group" aria-label="Filtrar leads por etapa">${stages.map(([value, label, glyph]) => `<button type="button" data-action="lead-stage" data-lead-stage="${value}" aria-pressed="${(filters.status || '') === value}">${icon(glyph, 17)}<span>${label}</span><strong>${value ? scope.filter(lead => lead.status === value).length : scope.length}</strong></button>`).join('')}</div>`;
+  const stages = [
+    ['', 'Todos', 'layers', 'indigo'],
+    ['new', 'Novos', 'inbox-received', 'blue'],
+    ['in_progress', 'Em andamento', 'clock', 'sand'],
+    ['converted', 'Convertidos', 'check-circle', 'jade'],
+    ['lost', 'Não convertidos', 'x', 'rose'],
+  ];
+  const stageNavigation = `<div class="lead-stage-nav" role="group" aria-label="Filtrar leads por etapa">${stages.map(([value, label, glyph, tone]) => {
+    const count = value ? scope.filter(lead => lead.status === value).length : scope.length;
+    return `<button type="button" data-action="lead-stage" data-lead-stage="${value}" aria-pressed="${(filters.status || '') === value}">${visualMark(glyph, tone, 17)}<span>${label}</span><strong>${count}</strong></button>`;
+  }).join('')}</div>`;
   const rows = filtered.map((lead) => {
     const name = state.categories.find((category) => category.id === lead.categoryId)?.name ?? '—';
     const topic = state.automation?.topics?.find((item) => item.id === lead.topicId);
@@ -412,7 +418,7 @@ function reports(state, { reportDays }) {
     </div><small>${dateLabel(day.date)}</small>
   </div>`).join('');
   const units = report.departments.map((department) => `<li>
-    <span class="admin-department-name"><i class="admin-dot" style="background:${colorValue(department.color)}"></i><strong>${esc(department.name)}</strong></span>
+    <span class="admin-department-name">${departmentMark(department, 18)}<strong>${esc(department.name)}</strong></span>
     <dl><div><dt>Recebidos</dt><dd>${department.received}</dd></div><div><dt>Encerrados</dt><dd>${department.closed}</dd></div>
       <div><dt>Em curso</dt><dd>${department.active}</dd></div><div><dt>Na fila</dt><dd>${department.queued}</dd></div></dl>
   </li>`).join('');
@@ -424,12 +430,12 @@ function reports(state, { reportDays }) {
   </div>`;
   const daily = report.daily.map((day) => [dateLabel(day.date), day.received, day.closed]);
   return adminHeader('Relatórios', 'Volume de atendimento e tempo de resposta',
-    `<select class="btn btn-secondary" data-action="report-range" aria-label="Período do relatório">${selectOptions([['7', 'Últimos 7 dias'], ['14', 'Últimos 14 dias'], ['30', 'Últimos 30 dias']], String(reportDays))}</select>`) +
+    `<select class="btn btn-secondary" data-action="report-range" aria-label="Período do relatório">${selectOptions([['7', 'Últimos 7 dias'], ['14', 'Últimos 14 dias'], ['30', 'Últimos 30 dias']], String(reportDays))}</select>${button('Exportar CSV', 'download', 'data-action="export-operations"', true)}`) +
     stats([
-      ['Recebidos', report.received, 'Conversas abertas no período'],
-      ['Encerrados', report.closed, 'Conversas concluídas no período'],
-      ['Primeira resposta', avg == null ? '—' : `${number.format(avg)} min`, 'Tempo médio até o retorno'],
-      ['Dentro do SLA', report.slaPercent == null ? '—' : `${number.format(report.slaPercent)}%`, `Meta de ${state.settings.slaMinutes} min`],
+      ['Recebidos', report.received, 'Conversas abertas no período', 'inbox-received', 'blue'],
+      ['Encerrados', report.closed, 'Conversas concluídas no período', 'check-circle', 'jade'],
+      ['Primeira resposta', avg == null ? '—' : `${number.format(avg)} min`, 'Tempo médio até o retorno', 'timer', 'violet'],
+      ['Dentro da meta', report.slaPercent == null ? '—' : `${number.format(report.slaPercent)}%`, `Meta de ${state.settings.slaMinutes} min`, 'activity', 'sand'],
     ]) +
     `<div class="admin-report-layout">${panel('Conversas por dia', '',
       `<div class="admin-chart-frame">
@@ -443,65 +449,85 @@ function reports(state, { reportDays }) {
         : emptyState('building', 'Nenhum departamento disponível'), '', 'units')}</div>`;
 }
 
+const deviceSteps = [
+  ['Abra o WhatsApp Business', 'Use o celular do número de atendimento.'],
+  ['Toque em Aparelhos conectados', 'No menu do WhatsApp, escolha Conectar um aparelho.'],
+  ['Escaneie o QR Code', 'Aponte a câmera do WhatsApp para o código exibido nesta tela.'],
+];
+
 function whatsapp(state) {
-  const { configured, connected, mode } = state.whatsapp ?? {};
-  const meta = state.integrations?.meta ?? {};
-  const ready = Boolean(meta.configured && meta.appId && meta.configId);
+  const mode = state.whatsapp?.mode;
+  const device = state.integrations?.device ?? {};
+  const connected = device.status === 'connected';
   const observe = mode === 'observe';
-  const status = observe && configured ? 'Recebendo em observação' : connected ? 'Recebimento validado' : configured ? 'Aguardando primeiro evento' : 'Conexão pendente';
-  const connectionReason = meta.reason || 'O cadastro oficial da Meta precisa ser configurado para abrir a conexão do WhatsApp Business.';
-  const connectButton = `<button class="btn btn-primary" type="button" data-action="meta-connect"${ready ? '' : ' disabled aria-disabled="true"'}>${icon('whatsapp', 17)} Conectar WhatsApp Business</button>`;
-  return adminHeader('WhatsApp Business', 'Canal oficial de atendimento do hospital',
-    modalButton('Como conectar', 'link', 'whatsapp-setup')) +
-    `<section class="admin-whatsapp-connect"><div class="admin-whatsapp-identity"><span>${icon('whatsapp', 29)}</span><div><h2>Um número para toda a equipe</h2><p>Conecte o WhatsApp Business pelo cadastro oficial da Meta e direcione as conversas para cada departamento.</p></div></div><div class="admin-whatsapp-connect-action">${connectButton}<p>${ready ? 'A Meta abre a confirmação de titularidade. Siga o QR code ou código apresentado no fluxo.' : esc(connectionReason)}</p></div></section>` +
+  const status = connected ? 'Aparelho vinculado' : 'Aguardando pareamento';
+  return `<header class="page-head admin-whatsapp-connect whatsapp-link-card">
+      <h1 class="sr-only">WhatsApp Business</h1>
+      <div class="admin-whatsapp-identity">${visualMark('qr', 'jade', 30)}<div><h2 id="whatsapp-link-title">Conectar por QR Code</h2><p>Vincule a central em Aparelhos conectados no WhatsApp Business do hospital.</p></div></div>
+      <div class="admin-whatsapp-connect-action"><div class="whatsapp-link-buttons">${connected ? badge('Conectado', 'green') : `<button class="btn btn-primary" type="button" data-action="device-connect"${device.configured ? '' : ' disabled'}>${icon('qr', 17)} Gerar QR Code</button>`}</div>${device.configured ? '' : '<p>Aguardando ativação do pareamento no servidor.</p>'}</div>
+    </header>` +
     `<div class="admin-settings">
-      ${panel('Canal principal', 'WhatsApp Business Platform · Meta', `<div class="admin-form">
+      ${panel('Canal principal', '', `<div class="admin-form">
         <div class="admin-connection"><span class="admin-connection-symbol">${icon('whatsapp', 24)}</span>
           <div><h3>WhatsApp do hospital</h3><p>${status}</p></div>
-          ${badge(observe && configured ? 'Envios pausados' : connected ? 'Recebendo' : 'Pendente', observe ? 'amber' : connected ? 'green' : 'gray')}
+          ${badge(connected && observe ? 'Em observação' : connected ? 'Disponível' : 'Desconectado', connected && observe ? 'amber' : connected ? 'green' : 'gray')}
         </div>
         <dl class="admin-info-list">
-          <div><dt>Conta WhatsApp Business</dt><dd>${configured ? 'Configurada' : 'Aguardando configuração'}</dd></div>
-          <div><dt>Número de atendimento</dt><dd>${esc(meta.displayPhoneNumber || (configured ? 'Número configurado no servidor' : 'Aguardando cadastro'))}</dd></div>
-          <div><dt>Eventos de mensagens</dt><dd>${status}</dd></div>
-          <div><dt>Envio de respostas</dt><dd>${observe ? 'Bloqueado durante a preparação' : configured ? 'Conforme a disponibilidade do canal' : 'Aguardando conexão'}</dd></div>
-          <div><dt>Aplicativo no celular</dt><dd>${meta.numberOnBusinessApp === true ? 'Coexistência confirmada' : meta.numberOnBusinessApp === false ? 'Coexistência não confirmada' : 'A confirmar na Meta'}</dd></div>
+          <div><dt>Número conectado</dt><dd>${esc(device.phone || 'Aguardando conexão')}</dd></div>
+          <div><dt>Respostas pela central</dt><dd>${!connected ? 'Aguardando conexão' : observe ? 'Pausadas durante a validação' : 'Disponíveis'}</dd></div>
         </dl>
       </div>`)}
-      ${guide('A conexão em três momentos', 'phone-check', [
-        ['Confirme o WhatsApp Business', 'Tenha acesso à conta empresarial e ao aparelho responsável pelo número.'],
-        ['Conclua o cadastro na Meta', 'O método de confirmação e a coexistência são apresentados pela Meta conforme a situação do número.'],
-        ['Confira o atendimento completo', 'Antes de liberar a equipe, valide entrada, encaminhamento, resposta e encerramento com um contato autorizado.'],
-      ])}
+      ${guide('No celular do hospital', 'phone-check', deviceSteps)}
     </div>`;
 }
 
-function settings(state) {
-  const options = [['least_load', 'Distribuir por menor carga'], ['fifo', 'Uma conversa por atendente']];
-  const fields = `<form class="admin-form admin-settings-form" data-form="settings">
-    <section class="admin-rule-section">
-      <div class="admin-rule-heading">${icon('sliders', 18)}<div><h3>Distribuição</h3><p>Define quem recebe as novas conversas.</p></div></div>
-      <div class="form-grid">
-        ${field('Modo de distribuição', `<select name="routing">${selectOptions(options, state.settings.routing)}</select>`)}
-        ${field('Limite por atendente', `<input type="number" name="capacity" min="1" max="20" required value="${state.settings.capacity}">`, 'Número máximo de conversas simultâneas.')}
-      </div>
-    </section>
-    <section class="admin-rule-section">
-      <div class="admin-rule-heading">${icon('timer', 18)}<div><h3>Tempo de resposta</h3><p>Define a referência de SLA para os relatórios.</p></div></div>
-      ${field('Meta de primeira resposta (min)', `<input type="number" name="slaMinutes" min="1" max="120" required value="${state.settings.slaMinutes}">`)}
-    </section>
-    <div class="admin-rule-actions"><button type="submit" class="btn btn-primary">${icon('check', 16)} Salvar preferências</button></div>
+const preferenceTabs = [
+  { id: 'routing', label: 'Distribuição', icon: 'flow', tone: 'indigo', title: 'Distribuição de conversas', description: 'Escolha como a fila encaminha novas conversas à equipe.' },
+  { id: 'response', label: 'Tempo de resposta', icon: 'timer', tone: 'sand', title: 'Meta de primeira resposta', description: 'Defina o prazo que os relatórios usam para medir a primeira resposta da equipe.' },
+  { id: 'criteria', label: 'Critérios da fila', icon: 'list-checks', tone: 'jade', title: 'Como a fila distribui conversas', description: 'A ordem que a central segue a cada nova atribuição.' },
+];
+
+function preferenceEditor(kind, fields, saveLabel) {
+  return `<form class="preferences-editor" data-form="${kind}">${fields}
+    <div class="preferences-actions"><button type="submit" class="btn btn-primary">${icon('check', 16)} ${saveLabel}</button></div>
   </form>`;
-  return adminHeader('Configurações', 'Distribuição de conversas e meta de primeira resposta',
-    `<button class="btn btn-secondary" type="button" data-page="audit">${icon('audit', 16)} Ver auditoria</button>`) +
-    `<div class="admin-settings">
-      ${panel('Regras de atendimento', 'Aplicadas ao distribuir novas conversas da fila.', fields)}
-      ${guide('Critérios de distribuição', 'headset', [
-        ['Departamento e presença', 'Só recebe conversa quem está disponível no departamento.'],
-        ['Atendente livre ou com menor carga', 'Se a regra permitir atendimentos simultâneos, o sistema considera a menor carga e a capacidade restante.'],
-        ['Fila por ordem de chegada', 'Quando a equipe fica sem capacidade, a próxima vaga recebe a conversa mais antiga do departamento.'],
-      ])}
-    </div>`;
+}
+
+function settings({ settings }, { settingsTab }) {
+  const oneAtATime = settings.routing === 'fifo';
+  const routingOptions = [
+    ['least_load', 'Menor carga', 'Prioriza quem tem menos conversas e ainda tem vaga.', 'activity'],
+    ['fifo', 'Uma por vez', 'Só encaminha outra conversa quando o atendente fica livre.', 'inbox'],
+  ];
+  const routing = preferenceEditor('settings', `<fieldset class="preferences-modes"><legend>Modo de distribuição</legend>
+    <div class="preferences-mode-grid">${routingOptions.map(([value, label, description, glyph]) => `<label class="preferences-choice">
+      <input type="radio" name="routing" value="${value}"${settings.routing === value ? ' checked' : ''} required>
+      ${visualMark(glyph, 'indigo', 18)}<span><strong>${label}</strong><small>${description}</small></span>
+    </label>`).join('')}</div></fieldset>
+    <label class="preferences-field" data-routing-capacity${oneAtATime ? ' hidden' : ''}>
+      <span><strong>Limite por atendente</strong><small>Teto de conversas simultâneas. Limites individuais menores têm prioridade.</small></span>
+      <input type="number" name="capacity" min="1" max="20" required value="${esc(settings.capacity)}"${oneAtATime ? ' disabled' : ''}>
+    </label>`, 'Salvar distribuição');
+  const response = preferenceEditor('settings-sla', `<label class="preferences-field">
+      <span><strong>Prazo para responder</strong><small>Defina entre 1 e 120 minutos.</small></span>
+      <span class="preferences-field-unit"><input type="number" name="slaMinutes" min="1" max="120" required value="${esc(settings.slaMinutes)}"><span>min</span></span>
+    </label>`, 'Salvar meta');
+  const criteria = `<ol class="preferences-criteria">${[
+    ['users', 'Departamento e disponibilidade', 'A conversa só pode ser atribuída a quem está online e disponível no departamento.'],
+    ['activity', 'Carga de atendimento', 'Entre os atendentes com vaga, a central escolhe quem tem menos conversas abertas.'],
+    ['clock', 'Ordem de chegada', 'Quando surge uma vaga, a conversa mais antiga da fila do departamento tem prioridade.'],
+  ].map(([glyph, title, description]) => `<li>${visualMark(glyph, 'jade', 20)}<div><h3>${title}</h3><p>${description}</p></div></li>`).join('')}</ol>`;
+  const selected = preferenceTabs.some(tab => tab.id === settingsTab) ? settingsTab : 'routing';
+  return `<h1 class="sr-only">Preferências</h1>
+    <div class="preferences-toolbar">
+      <div class="preferences-tabs" role="tablist" aria-label="Áreas de preferências">${preferenceTabs.map(({ id, label, icon: glyph }) => `
+        <button type="button" id="preference-tab-${id}" role="tab" aria-controls="preference-panel-${id}" aria-selected="${selected === id}" tabindex="${selected === id ? 0 : -1}" data-action="settings-tab" data-id="${id}">${icon(glyph, 17)}<span>${label}</span></button>`).join('')}</div>
+      <button class="btn btn-secondary preferences-audit" type="button" data-page="audit">${icon('audit', 16)} Auditoria</button>
+    </div>
+    ${preferenceTabs.map(({ id, title, description, icon: glyph, tone }, index) => `<section id="preference-panel-${id}" class="panel preferences-panel" role="tabpanel" aria-labelledby="preference-tab-${id}"${id === 'criteria' ? ' tabindex="0"' : ''}${selected !== id ? ' hidden' : ''}>
+      <header class="preferences-card-head" data-tone="${tone}">${visualMark(glyph, tone, 26)}<div><h2>${title}</h2><p>${description}</p></div></header>
+      ${[routing, response, criteria][index]}
+    </section>`).join('')}`;
 }
 
 function audit(state, { filters }) {
@@ -553,11 +579,11 @@ const adminPages = {
   audit: ['viewAudit', audit],
 };
 
-export function renderAdmin(page, state, { reportDays = 7, filters = {} } = {}) {
+export function renderAdmin(page, state, { reportDays = 7, filters = {}, settingsTab } = {}) {
   const route = adminPages[page];
   if (!route) return '';
   const [permission, render] = route;
-  const content = can(state, permission) ? render(state, { reportDays, filters })
+  const content = can(state, permission) ? render(state, { reportDays, filters, settingsTab })
     : adminHeader('Acesso restrito', 'Este perfil não tem acesso a esta área.');
   return `<div class="lente-admin lente-admin-${esc(page)}">${content}</div>`;
 }
@@ -654,18 +680,15 @@ function flowPreview(state) {
 }
 
 function whatsappSetup(state) {
-  const meta = state.integrations?.meta ?? {};
-  const ready = Boolean(meta.configured && meta.appId && meta.configId);
-  return modal('Conectar o WhatsApp Business', 'Use o cadastro oficial da Meta para configurar o número do hospital.', `<div class="dialog-body admin-form">
-    <ol class="admin-steps">
-      <li><strong>Selecione a empresa e o número.</strong><span>Um número de atendimento recebe as conversas para toda a equipe.</span></li>
-      <li><strong>Confirme a titularidade.</strong><span>O QR code pode aparecer na coexistência elegível com o aplicativo WhatsApp Business. Siga o método apresentado pela Meta.</span></li>
-      <li><strong>Confira a conexão.</strong><span>Valide o recebimento e a resposta com um contato autorizado. O canal em observação recebe mensagens com os envios pausados.</span></li>
-    </ol>
-    ${!ready ? `<p class="admin-connection-pending">${icon('info', 17)}<span>${esc(meta.reason || 'A abertura do cadastro oficial da Meta está pendente de configuração no servidor.')}</span></p>` : ''}
+  return modal('Conectar o WhatsApp Business', 'Escaneie com o WhatsApp Business do número de atendimento.', `<div class="dialog-body admin-form">
+    <div class="device-pairing">
+      <div class="device-qr-frame"><span data-device-placeholder>${icon('qr', 36)}</span><img data-device-qr alt="QR Code para conectar o WhatsApp Business" width="232" height="232" hidden></div>
+      <ol class="admin-steps">${deviceSteps.map(([title, body]) => `<li><strong>${esc(title)}</strong><span>${esc(body)}</span></li>`).join('')}</ol>
+    </div>
+    <p class="admin-connection-pending" role="status" data-device-progress>Preparando o QR Code…</p>
     <div class="dialog-foot admin-form-footer">
       <button type="button" class="btn btn-secondary" data-action="close-modal">Fechar</button>
-      <button class="btn btn-primary" type="button" data-action="meta-connect"${ready ? '' : ' disabled aria-disabled="true"'}>${icon('whatsapp', 17)} Conectar WhatsApp Business</button>
+      <button type="button" class="btn btn-primary" data-action="device-connect" hidden>${icon('qr', 17)} Gerar novo QR Code</button>
     </div>
   </div>`);
 }

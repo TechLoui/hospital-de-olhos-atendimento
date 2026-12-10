@@ -5,8 +5,10 @@ import { createStore } from './store.mjs';
 import { createOutbox } from './outbox.mjs';
 import { createWhatsAppClient, parseWebhook, verifyChallenge, verifySignature } from './whatsapp.mjs';
 import { createClassifier, getAutomationCapabilities } from './automation.mjs';
+import { createIntakeRouter } from './intake-routing.mjs';
 import { createMetaConnection } from './meta-connection.mjs';
-import { createCampaigns } from './campaigns.mjs';
+import { createDeviceConnection, readDeviceConfig } from './whatsapp-device.mjs';
+import { campaignInterval, createCampaigns } from './campaigns.mjs';
 
 export function createWebhook(store, outbox, config) {
   const { verifyToken, appSecret, wabaId, phoneNumberId } = config;
@@ -83,8 +85,8 @@ export function readWhatsAppConfig(env) {
 }
 
 export function readChannelMode(env) {
-  const mode = env.META_CHANNEL_MODE || 'active';
-  if (!['active', 'observe'].includes(mode)) throw new Error('META_CHANNEL_MODE deve ser active ou observe.');
+  const mode = env.WHATSAPP_CHANNEL_MODE || (env.WHATSAPP_TRANSPORT === 'device' ? 'observe' : env.META_CHANNEL_MODE || 'active');
+  if (!['active', 'observe'].includes(mode)) throw new Error('O modo do WhatsApp deve ser active ou observe.');
   return mode;
 }
 
@@ -97,18 +99,40 @@ export function start(env = process.env) {
   if ((!local || env.RAILWAY_ENVIRONMENT) && origin.protocol !== 'https:') throw new Error('Defina APP_ORIGIN com a URL HTTPS do serviço.');
   if (origin.origin !== appOrigin || origin.username || origin.password) throw new Error('APP_ORIGIN deve conter somente esquema, host e porta.');
 
-  const whatsapp = readWhatsAppConfig(env);
+  const transport = env.WHATSAPP_TRANSPORT || 'meta';
+  if (!['meta', 'device'].includes(transport)) throw new Error('WHATSAPP_TRANSPORT deve ser meta ou device.');
+  const deviceConfig = readDeviceConfig(env);
+  const whatsapp = transport === 'meta' ? readWhatsAppConfig(env) : undefined;
   const channelMode = readChannelMode(env);
   const { auth, db } = connectFirebase(env);
   const classifier = createClassifier({ env });
-  const metaConnection = createMetaConnection({ env, db });
-  const campaigns = createCampaigns({ env, db, getAccessToken: () => env.META_EMBEDDED_SIGNUP_ENABLED === 'true' ? metaConnection.getAccessToken() : env.META_ACCESS_TOKEN });
-  const store = createStore(db, { classifier });
+  const metaConnection = transport === 'meta' ? createMetaConnection({ env, db }) : undefined;
+  const campaigns = transport === 'meta' ? createCampaigns({ env, db, getAccessToken: () => env.META_EMBEDDED_SIGNUP_ENABLED === 'true' ? metaConnection.getAccessToken() : env.META_ACCESS_TOKEN }) : undefined;
+  const store = createStore(db, { classifier,
+    routeIntake: env.WHATSAPP_INTAKE_ROUTING_ENABLED === 'true' ? createIntakeRouter(classifier) : undefined,
+    automaticTyping: env.WHATSAPP_AUTOMATIC_TYPING === 'true',
+  });
   const accounts = createAccounts(auth, store, env);
   const mediaClient = whatsapp ? createWhatsAppClient({ ...whatsapp, ...(env.META_EMBEDDED_SIGNUP_ENABLED === 'true' && { accessTokenProvider: () => metaConnection.getAccessToken() }) }) : undefined;
-  const outbox = whatsapp ? createOutbox(db, mediaClient, {
-    campaignsEnabled: env.WHATSAPP_CAMPAIGNS_ENABLED === 'true',
+  let deviceStatusUpdate = Promise.resolve();
+  const device = deviceConfig ? createDeviceConnection({ ...deviceConfig,
+    async onReceive(action) {
+      await store.act('system', action);
+      outbox?.wake();
+    },
+    onConnectionChange(connected) {
+      if (connected) outbox?.wake();
+      deviceStatusUpdate = deviceStatusUpdate.then(() => store.publishDeviceConnection(connected))
+        .catch(() => console.error('Falha ao publicar o status do aparelho conectado.'));
+    },
+  }) : undefined;
+  const sender = device?.client ?? mediaClient;
+  const outbox = sender ? createOutbox(db, sender, {
+    campaignsEnabled: transport === 'meta' && env.WHATSAPP_CAMPAIGNS_ENABLED === 'true',
     campaignRoutingConfirmed: env.META_CAMPAIGNS_ROUTING_CONFIRMED === 'true',
+    campaignIntervalMs: campaignInterval(env.WHATSAPP_CAMPAIGN_INTERVAL_SECONDS),
+    available: device?.connected,
+    preferPhone: Boolean(device),
   }) : null;
   const webhook = whatsapp ? createWebhook(store, outbox, whatsapp) : undefined;
   let initialized = false;
@@ -131,6 +155,7 @@ export function start(env = process.env) {
     store,
     accounts,
     webhook,
+    device,
     appOrigin,
     staticDirectory: fileURLToPath(new URL('../dist/', import.meta.url)),
     ready,
@@ -147,10 +172,13 @@ export function start(env = process.env) {
   let retryMs = 30_000;
   async function initializeChannel() {
     try {
-      await store.configureChannelMode(channelMode);
+      await store.configureChannelMode(channelMode, transport);
+      if (stopping) return;
+      if (device) await store.publishDeviceConnection(false);
       if (stopping) return;
       initialized = true;
       if (channelMode === 'active') outbox?.start();
+      void device?.restore().catch(() => console.error('Falha ao reabrir a sessão do aparelho conectado.'));
     } catch (error) {
       if (stopping) return;
       console.error('O banco está indisponível. O canal aguarda recuperação.', error.code ?? error.name);
@@ -167,6 +195,7 @@ export function start(env = process.env) {
     stopping = true;
     clearTimeout(initializationTimer);
     outbox?.stop();
+    device?.stop();
     server.stopStreams();
     server.close();
   };

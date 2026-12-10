@@ -34,6 +34,14 @@ async function safeJson(response) {
   return JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
 }
 
+export function campaignInterval(value) {
+  const seconds = value ? Number(value) : 8;
+  if (!Number.isInteger(seconds) || seconds < 3 || seconds > 60) {
+    throw new Error('WHATSAPP_CAMPAIGN_INTERVAL_SECONDS deve ser um inteiro de 3 a 60.');
+  }
+  return seconds * 1000;
+}
+
 export function createCampaigns({ env = {}, db, getAccessToken, fetchImpl = globalThis.fetch, now = Date.now } = {}) {
   const root = db?.doc(rootPath);
   const reviews = root?.collection('campaignReviews');
@@ -48,7 +56,7 @@ export function createCampaigns({ env = {}, db, getAccessToken, fetchImpl = glob
       || !/^v\d{1,3}\.\d{1,2}$/.test(env.META_GRAPH_API_VERSION ?? '') || typeof getAccessToken !== 'function' || !root) {
       reason = 'A conexão oficial do WhatsApp ainda não está disponível para campanhas.';
     }
-    return { configured: !reason, maxRecipients: 100, reason: reason ?? null };
+    return { configured: !reason, maxRecipients: 100, intervalSeconds: campaignInterval(env.WHATSAPP_CAMPAIGN_INTERVAL_SECONDS) / 1000, reason: reason ?? null };
   }
 
   async function authenticated(transaction, profile) {
@@ -152,7 +160,7 @@ export function createCampaigns({ env = {}, db, getAccessToken, fetchImpl = glob
       fingerprint: fingerprint(selection, template), template, count: selection.recipients.length, expiresAt, consumed: false });
     return { campaignId, campaignName: selection.campaign.name, nonce, expiresAt, count: selection.recipients.length,
       excluded: selection.counts, template, recipients: selection.recipients.map(item => ({ phoneMasked: maskPhone(item.phone) })),
-      launchable: !reason, reason };
+      launchable: !reason, reason, intervalSeconds: publicConfig().intervalSeconds };
   }
 
   async function launch(profile, { campaignId, nonce, confirmName, confirmCount } = {}) {

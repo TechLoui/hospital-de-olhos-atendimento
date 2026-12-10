@@ -1,0 +1,244 @@
+.visual-mark {
+  --mark-accent: #316b97;
+  --mark-size: 40px;
+  --mark-ink: color-mix(in srgb, var(--mark-accent) 73%, var(--ink));
+  --mark-surface: color-mix(in srgb, var(--mark-accent) 12%, var(--surface));
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: var(--mark-size);
+  height: var(--mark-size);
+  border-radius: min(14px, calc(var(--mark-size) * .27));
+  border: 1px solid color-mix(in srgb, var(--mark-accent) 22%, var(--surface));
+  color: var(--mark-ink);
+  background: linear-gradient(150deg, var(--surface), var(--mark-surface) 58%);
+  box-shadow: inset 0 1px #ffffff40, 0 4px 10px -8px var(--mark-accent);
+  vertical-align: middle;
+}
+.visual-mark svg { display: block; max-width: 72%; max-height: 72%; }
+[data-tone="indigo"] { --mark-accent: #4e63a3; }
+[data-tone="jade"] { --mark-accent: #207f71; }
+[data-tone="sand"] { --mark-accent: #9e6532; }
+[data-tone="violet"] { --mark-accent: #75559d; }
+[data-tone="plum"] { --mark-accent: #85577d; }
+[data-tone="rose"] { --mark-accent: #a35364; }
+[data-tone="cyan"] { --mark-accent: #157d96; }
+[data-tone="olive"] { --mark-accent: #637737; }
+html[data-theme="dark"] .visual-mark {
+  --mark-ink: color-mix(in srgb, var(--mark-accent) 43%, #e1eaf4);
+  --mark-surface: color-mix(in srgb, var(--mark-accent) 23%, var(--surface));
+  box-shadow: inset 0 1px #ffffff18;
+}
+
+#app .lente-shell .workspace-topbar {
+  min-height: calc(70px + env(safe-area-inset-top));
+  height: auto;
+  padding-block: calc(8px + env(safe-area-inset-top)) 8px;
+  background: linear-gradient(114deg, color-mix(in srgb, var(--surface) 91%, transparent), color-mix(in srgb, var(--surface-selected) 42%, var(--surface) 52%));
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 88%, var(--blue));
+  backdrop-filter: blur(18px) saturate(1.14);
+}
+.workspace-topbar .breadcrumb { display: flex; flex: 1 1 auto; min-width: 0; }
+.topbar-location { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.topbar-location .visual-mark { --mark-size: 41px; }
+.topbar-location-copy { min-width: 0; line-height: 1.25; }
+.topbar-location-copy span { display: block; font-size: .6875rem; font-weight: 550; color: var(--muted); }
+.workspace-topbar .topbar-location-copy strong { display: block; margin-top: 3px; font-size: .9375rem; font-weight: 650; letter-spacing: -.025em; }
+.workspace-topbar .topbar-tools {
+  display: flex; align-items: center; gap: 1px; padding: 2px;
+  border: 1px solid var(--border); border-radius: 13px;
+  background: color-mix(in srgb, var(--surface) 76%, transparent);
+}
+.workspace-topbar .top-profile {
+  padding: 4px 8px 4px 4px; gap: 8px;
+  border: 1px solid var(--border); border-radius: 13px;
+  color: var(--muted); background: var(--surface);
+}
+.workspace-topbar .top-profile:hover { background: var(--surface-hover); }
+.workspace-topbar .top-profile .avatar { border-radius: 10px; }
+.workspace-topbar .top-account-label small,
+.workspace-topbar .top-account-label strong { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-topbar .top-account-label { gap: 2px; }
+.workspace-topbar .desktop-menu-toggle { background: var(--surface); border-color: var(--border); }
+.workspace-topbar .desktop-menu-toggle:hover { background: var(--surface-hover); }
+.sidebar-collapsed .workspace-topbar .desktop-menu-toggle svg { transform: scaleX(-1); }
+.header-unread {
+  position: absolute; display: grid; place-items: center;
+  top: 4px; right: 3px; min-width: 17px; min-height: 16px;
+  padding-inline: 3px; border: 1px solid var(--surface); border-radius: 6px;
+  color: #432a16; background: #efd0ad; font-size: .625rem; line-height: 1; font-weight: 750;
+}
+.inbox-list-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.inbox-list-title .visual-mark { display: none; }
+.inbox-context-department .visual-mark { --mark-size: 21px; }
+
+.lente-shell .lente-admin .admin-header > .page-description { margin-top: 0; }
+.lente-shell .lente-admin :is(.admin-section, .admin-register, .quick-reply-card) { border-color: var(--optics-edge); }
+.lente-shell .lente-admin :is(.admin-section, .admin-register, .quick-reply-card, .admin-role) { box-shadow: var(--optics-shadow); }
+.lente-shell .admin-role-heading .visual-mark, .lente-shell .admin-department-top .visual-mark { --mark-size: 50px; }
+.lente-shell .admin-department-entry {
+  background: radial-gradient(ellipse at top left, color-mix(in srgb, var(--department-color, var(--blue)) 12%, var(--surface)) 0, transparent 56%), var(--surface);
+  box-shadow: var(--optics-shadow);
+}
+.lente-shell .admin-department-counts { grid-template-rows: auto auto; gap: 5px 10px; }
+.lente-shell .admin-department-counts > div { display: grid; grid-row: span 2; grid-template-rows: subgrid; padding-inline-start: 9px; }
+.lente-shell .admin-department-counts > div:first-child { padding-inline-start: 0; }
+.lente-shell .admin-department-counts dt { display: flex; align-items: flex-start; gap: 4px; line-height: 1.35; }
+.lente-shell .admin-department-counts dt svg { flex: none; margin-top: 1px; color: var(--blue); }
+.lente-shell .admin-department-counts dd { margin-top: 0; }
+.lente-shell .admin-department-name .visual-mark { --mark-size: 32px; }
+.lead-stage-nav .visual-mark { --mark-size: 28px; }
+.lente-shell .admin-team-overview dt > .visual-mark {
+  --mark-size: 37px; width: var(--mark-size); height: var(--mark-size);
+  background: linear-gradient(150deg, var(--surface), var(--mark-surface));
+  color: var(--mark-ink);
+}
+.lente-shell .admin-team-overview dd { margin-inline-start: 0; }
+.lente-shell .admin-report-metrics > div > dt { display: flex; align-items: center; gap: 9px; min-height: 36px; }
+.admin-report-metrics .visual-mark, .automation-overview .visual-mark { --mark-size: 36px; }
+.lente-dashboard :is(.ledger-values, .shift-counts) dt { display: flex; align-items: center; gap: 6px; }
+.lente-dashboard :is(.ledger-values, .shift-counts) dt .visual-mark { --mark-size: 29px; }
+.queue-department { display: flex; align-items: center; gap: 8px; }
+.queue-department .visual-mark { --mark-size: 29px; }
+.queue-department > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.lente-shell .intake-training-row { grid-template-columns: 38px minmax(0, 1fr) auto; gap: 10px; padding-block: 12px; }
+.lente-shell .intake-training-row > .btn { grid-column: 3; grid-row: 1; justify-self: end; min-height: 42px; }
+.lente-shell .intake-training-row .automation-keywords span { overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .lente-shell .intake-training-row { grid-template-columns: 32px minmax(0, 1fr); }
+  .lente-shell .intake-training-row > .btn { grid-column: 2; grid-row: 2; justify-self: start; }
+}
+
+.lente-admin-settings { max-width: 62rem; }
+.preferences-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.preferences-tabs {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px;
+  min-width: 0; padding: 4px; border: 1px solid var(--optics-edge); border-radius: 14px; background: var(--surface);
+}
+.preferences-tabs button {
+  display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 8px 15px;
+  border: 1px solid transparent; border-radius: 10px; color: var(--muted); background: transparent;
+  font-size: .875rem; font-weight: 580; line-height: 1.2; white-space: nowrap;
+}
+.preferences-tabs button svg { flex-shrink: 0; }
+.preferences-tabs button:hover { background: var(--surface-hover); color: var(--ink); }
+.preferences-tabs button[aria-selected="true"] {
+  color: var(--ink); border-color: color-mix(in srgb, var(--blue) 24%, var(--border)); background: var(--surface-selected);
+}
+.preferences-audit { flex: 0 0 auto; min-height: 44px; }
+.preferences-panel { overflow: hidden; border: 1px solid var(--optics-edge); border-radius: 18px; background: var(--surface); box-shadow: var(--optics-shadow); }
+.preferences-card-head {
+  display: flex; align-items: center; gap: 15px; padding: clamp(18px, 3.5vw, 29px);
+  border-bottom: 1px solid var(--border); background: linear-gradient(115deg, color-mix(in srgb, var(--mark-accent) 9%, var(--surface)), var(--surface) 75%);
+}
+.preferences-card-head > .visual-mark { --mark-size: 50px; }
+.preferences-card-head h2 { margin: 0; color: var(--ink); font-size: clamp(1.12rem, 3vw, 1.45rem); letter-spacing: -.035em; line-height: 1.2; }
+.preferences-card-head p { margin: 5px 0 0; color: var(--muted); font-size: .875rem; line-height: 1.5; }
+.preferences-editor { display: grid; gap: 18px; padding: clamp(16px, 3.5vw, 29px); }
+.preferences-modes { min-inline-size: 0; padding: 0; margin: 0; border: 0; }
+.preferences-modes legend { margin-bottom: 10px; color: var(--ink); font-size: .875rem; font-weight: 660; }
+.preferences-mode-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.preferences-choice {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 10px;
+  padding: 14px; border: 1px solid var(--border); border-radius: 13px; color: var(--ink); cursor: pointer;
+}
+.preferences-choice:hover { border-color: var(--blue); }
+.preferences-choice:has(input:checked) { border-color: var(--blue); background: color-mix(in srgb, var(--surface-selected) 58%, var(--surface)); }
+.preferences-choice input { grid-column: 3; grid-row: 1; align-self: center; margin: 0; width: 17px; height: 17px; accent-color: var(--blue); }
+.preferences-choice .visual-mark { --mark-size: 34px; grid-column: 1; grid-row: 1; }
+.preferences-choice > span:last-child { grid-column: 2; grid-row: 1; }
+.preferences-choice strong, .preferences-field strong, .preferences-criteria h3 { display: block; margin: 0; font-size: .9rem; color: var(--ink); line-height: 1.35; }
+.preferences-choice small, .preferences-field small, .preferences-criteria p { display: block; margin: 4px 0 0; color: var(--muted); font-size: .8125rem; line-height: 1.5; }
+.preferences-field {
+  display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 14px;
+  border: 1px solid var(--border); border-radius: 13px; background: var(--surface-soft);
+}
+.preferences-field input { width: 76px; flex: none; min-height: 44px; text-align: center; font-variant-numeric: tabular-nums; }
+.preferences-field-unit { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--muted); font-size: .8125rem; }
+.preferences-actions { display: flex; justify-content: flex-end; padding-top: 14px; border-top: 1px solid var(--border); }
+.preferences-actions .btn { min-height: 44px; }
+.preferences-criteria { display: grid; padding: 0 clamp(16px, 3.5vw, 29px); margin: 0; list-style: none; }
+.preferences-criteria li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 13px; align-items: start; padding-block: 16px; }
+.preferences-criteria li + li { border-top: 1px solid var(--border); }
+
+@media (max-width: 640px) {
+  .preferences-toolbar { flex-wrap: wrap; gap: 8px; margin-bottom: 13px; }
+  .preferences-tabs { flex: 1 1 100%; }
+  .preferences-tabs button { flex-direction: column; gap: 5px; padding: 7px 4px; font-size: .75rem; white-space: normal; }
+  .preferences-audit { margin-inline-start: auto; }
+  .preferences-mode-grid { grid-template-columns: minmax(0, 1fr); }
+  .preferences-card-head { align-items: flex-start; gap: 11px; }
+  .preferences-card-head > .visual-mark { --mark-size: 42px; }
+}
+
+#app[data-section="whatsapp"] .whatsapp-link-card {
+  display: grid;
+  align-items: center;
+  padding: 23px;
+  border: 1px solid var(--optics-edge);
+  background: linear-gradient(115deg, var(--surface), color-mix(in srgb, #207f71 10%, var(--surface)));
+}
+.whatsapp-link-card .admin-whatsapp-identity > .visual-mark {
+  --mark-size: 58px;
+  color: var(--mark-ink);
+  border-color: color-mix(in srgb, var(--mark-accent) 24%, var(--surface));
+  background: linear-gradient(150deg, var(--surface), var(--mark-surface));
+}
+.whatsapp-link-card .admin-whatsapp-connect-action {
+  padding: 12px 14px;
+  border: 1px solid var(--optics-edge);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--surface) 85%, transparent);
+}
+.whatsapp-link-card .admin-whatsapp-connect-action .btn { min-height: 44px; }
+.whatsapp-link-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.whatsapp-link-buttons .btn { width: auto; }
+.whatsapp-link-card .admin-whatsapp-connect-action .btn:disabled {
+  opacity: 1;
+  background: var(--surface-soft);
+  color: var(--muted);
+  border-color: var(--border);
+}
+
+.device-pairing { display: grid; grid-template-columns: minmax(0, 232px) minmax(0, 1fr); align-items: center; gap: 20px; }
+.device-qr-frame { display: grid; place-items: center; width: min(100%, 232px); aspect-ratio: 1; margin-inline: auto; border: 1px solid var(--border); border-radius: 18px; overflow: hidden; background: #fff; }
+.device-qr-frame > span { color: #397569; }
+.device-qr-frame > img { display: block; width: 100%; height: auto; }
+.device-qr-frame > [hidden], #modal[data-view="whatsapp-setup"] .btn[hidden] { display: none; }
+#modal[data-view="whatsapp-setup"] .admin-steps { margin-block: 0; }
+@media (max-width: 560px) {
+  .device-pairing { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .device-qr-frame { width: min(100%, 208px); }
+}
+
+@media (max-width: 1080px) {
+  .lente-dashboard .ledger-values dt { align-items: flex-start; flex-direction: column; }
+}
+@media (max-width: 760px) {
+  #app .lente-shell .workspace-topbar { min-height: calc(62px + env(safe-area-inset-top)); gap: 7px; }
+  .workspace-topbar .topbar-location .visual-mark { --mark-size: 32px; }
+  .workspace-topbar .breadcrumb { gap: 3px; }
+  .workspace-topbar .topbar-location { gap: 6px; }
+  .workspace-topbar .topbar-location-copy strong { font-size: .8125rem; }
+  .workspace-topbar .topbar-location-copy span { font-size: .625rem; }
+  .workspace-topbar .topbar-tools { padding: 0; }
+  .workspace-topbar .top-profile { justify-content: center; padding: 3px; }
+  .workspace-topbar .top-profile > svg { display: none; }
+  .lente-dashboard .shift-counts dt { align-items: flex-start; flex-direction: column; }
+  .lente-dashboard .ledger-values dt { flex-direction: row; align-items: center; }
+  #app[data-section="whatsapp"] .whatsapp-link-card { gap: 14px; padding: 16px; }
+  .whatsapp-link-card .admin-whatsapp-identity { flex-direction: row; gap: 12px; }
+  .whatsapp-link-card .admin-whatsapp-identity > .visual-mark { width: 42px; height: 42px; }
+  .whatsapp-link-card .admin-whatsapp-connect-action { padding: 10px 12px; }
+}
+@media (max-width: 380px) {
+  .workspace-topbar .topbar-location > .visual-mark { display: none; }
+  .workspace-topbar .top-actions { gap: 2px; }
+  .lente-shell .admin-report-metrics > div > dt { align-items: flex-start; flex-direction: column; }
+}
+@media (max-width: 760px), (pointer: coarse) and (max-height: 600px) and (max-width: 960px) {
+  .inbox-list-title .visual-mark { display: inline-grid; --mark-size: 32px; }
+  .lente-shell .inbox-list-head { border-bottom: 1px solid var(--border); margin-bottom: 8px; }
+  .lente-shell .inbox-list-head h2 { font-size: clamp(1.07rem, 4.5vw, 1.5rem); }
+  .lente-shell .inbox-mobile-tools .notification { background: var(--surface-soft); border-color: var(--border); border-radius: 12px; }
+}

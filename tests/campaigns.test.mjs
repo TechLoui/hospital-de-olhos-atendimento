@@ -252,6 +252,30 @@ test('campaign workers stay disabled by default and retain existing text dispatc
   assert.equal(db.entries('whatsappOutbox')[0].status, 'cancelled');
 });
 
+test('two workers share the durable minimum campaign interval', async () => {
+  const { db, campaigns } = setup();
+  db.set(`${root}/leads/second`, lead({ conversationId: 'second' }));
+  db.set(`${root}/conversations/second`, { phone: '12025550102' });
+  const review = await campaigns.preview(profile, { campaignId: campaign.id });
+  assert.equal(review.intervalSeconds, 8);
+  await campaigns.launch(profile, input(review));
+  let time = now;
+  const sent = [];
+  const client = { async sendTemplate(to) { sent.push({ to, time }); return { id: `wamid.${to}` }; } };
+  const options = { now: () => time, campaignsEnabled: true, campaignRoutingConfirmed: true, campaignIntervalMs: 8000 };
+  const one = createOutbox(db, client, options);
+  const two = createOutbox(db, client, options);
+  await Promise.all([one.runOnce(), two.runOnce()]);
+  assert.equal(sent.length, 1);
+  time += 7999;
+  await two.runOnce();
+  assert.equal(sent.length, 1);
+  time += 1;
+  await one.runOnce();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].time - sent[0].time, 8000);
+});
+
 test('durable template jobs track acceptance separately from delivered/read and duplicate receipts do not inflate totals', async () => {
   const { db } = await queuedFixture(); const sent = [];
   const worker = createOutbox(db, { async sendTemplate(to, message, options) {

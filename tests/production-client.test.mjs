@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { watchProductionState } from '../src/production-client.js';
+import { discoverProduction, watchProductionState } from '../src/production-client.js';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
@@ -15,6 +15,22 @@ class FakeEventSource extends EventTarget {
   }
   close() { this.readyState = 2; }
 }
+
+test('a published frontend refuses demo fallback when its API route is absent or misconfigured', async context => {
+  const previousFetch = globalThis.fetch;
+  const previousDocument = globalThis.document;
+  context.after(() => { globalThis.fetch = previousFetch; globalThis.document = previousDocument; });
+  globalThis.document = { querySelector: () => ({ content: 'production' }) };
+  for (const response of [new Response('Not found', { status: 404 }), new Response('<html>Wrong route</html>', { headers: { 'Content-Type': 'text/html' } }), Response.json({ mode: 'demo' })]) {
+    globalThis.fetch = async () => response;
+    await assert.rejects(discoverProduction(), error => error.status >= 500);
+  }
+  globalThis.fetch = async () => Response.json({ mode: 'production' });
+  assert.deepEqual(await discoverProduction(), { mode: 'production' });
+  globalThis.document = undefined;
+  globalThis.fetch = async () => new Response('Not found', { status: 404 });
+  assert.equal(await discoverProduction(), null, 'The independent Sites preview can still use demo mode.');
+});
 
 test('browser confirms presence while SSE is open and stops on connection loss or logout', async context => {
   context.mock.timers.enable({ apis: ['setInterval'] });

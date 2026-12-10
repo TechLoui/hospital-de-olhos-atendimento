@@ -104,6 +104,10 @@ test('successful coexistence verifies scoped assets, encrypts the token, pauses 
   assert.equal(saved.status, 'connected'); assert.equal(saved.token.algorithm, 'aes-256-gcm');
   assert.equal(JSON.stringify(saved).includes(newToken), false);
   assert.equal(db.value(root).whatsappChannel.mode, 'observe');
+  assert.deepEqual(db.value(root).whatsappConnection, {
+    status: 'connected', phoneNumberId: result.phoneNumberId, wabaId: result.wabaId,
+    displayPhoneNumber: result.displayPhoneNumber, expiresAt: result.expiresAt,
+  });
   assert.notEqual(db.value(root).whatsappChannel.generation, 'old');
   assert.equal(await connector.getAccessToken(), newToken);
   assert.equal(await connector.getAccessToken(), newToken);
@@ -235,14 +239,17 @@ function fakeWindow(login) {
     }, count: () => listeners.size };
 }
 
-test('client accepts official events before or after code and supports coexistence logging that returns only WABA', async () => {
+test('client starts Embedded Signup v5 and accepts the verified assets before or after the authorization code', async () => {
   const previousWindow = globalThis.window;
   try {
     for (const order of ['event-first', 'code-first']) {
       let submitted;
       const ui = fakeWindow((callback, options) => {
-        assert.equal(options.extras.featureType, 'whatsapp_business_app_onboarding');
-        const finish = () => ui.send('https://www.facebook.com', 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING');
+        assert.deepEqual(options.extras, { version: 'v5' });
+        const data = order === 'event-first' ? {
+          messaging_account_ids: [env.META_WABA_ID], phone_number_id: env.META_PHONE_NUMBER_ID, is_on_biz_app: true,
+        } : { waba_id: env.META_WABA_ID };
+        const finish = () => ui.send('https://www.facebook.com', 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING', data);
         if (order === 'event-first') finish();
         callback({ authResponse: { code: 'FAKE_CLIENT_EXCHANGE_CODE' } });
         if (order === 'code-first') finish();
@@ -251,7 +258,33 @@ test('client accepts official events before or after code and supports coexisten
       const result = await connectMetaBusiness({ config: createMetaConnection({ env, db: database() }).publicConfig(),
         begin: async () => ({ nonce: 'a'.repeat(64), expiresAt: new Date(Date.now() + 300_000).toISOString() }), complete: async data => { submitted = data; return { connected: true }; } });
       assert.equal(result.connected, true); assert.equal(submitted.phoneNumberId, env.META_PHONE_NUMBER_ID);
+      assert.equal(submitted.wabaId, env.META_WABA_ID);
       assert.equal(ui.count(), 0, 'Completion removes the message listener.');
+    }
+  } finally { globalThis.window = previousWindow; }
+});
+
+test('client v5 rejects unrelated Messaging accounts, another phone and the non-coexistence flow before completion', async () => {
+  const previousWindow = globalThis.window;
+  const expected = { messaging_account_ids: [env.META_WABA_ID], phone_number_id: env.META_PHONE_NUMBER_ID, is_on_biz_app: true };
+  try {
+    for (const [event, data] of [
+      ['FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING', { ...expected, messaging_account_ids: ['999'] }],
+      ['FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING', { ...expected, phone_number_id: '999' }],
+      ['FINISH', { ...expected, is_on_biz_app: false }],
+    ]) {
+      const ui = fakeWindow(callback => {
+        callback({ authResponse: { code: 'FAKE_CLIENT_EXCHANGE_CODE' } });
+        ui.send('https://www.facebook.com', event, data);
+      });
+      globalThis.window = ui;
+      let submitted = false;
+      await assert.rejects(connectMetaBusiness({ config: createMetaConnection({ env, db: database() }).publicConfig(),
+        begin: async () => ({ nonce: 'a'.repeat(64), expiresAt: new Date(Date.now() + 300_000).toISOString() }),
+        complete: async () => { submitted = true; },
+      }));
+      assert.equal(submitted, false);
+      assert.equal(ui.count(), 0);
     }
   } finally { globalThis.window = previousWindow; }
 });

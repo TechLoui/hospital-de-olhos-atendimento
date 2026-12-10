@@ -150,6 +150,17 @@ function client(fetchImpl, timeoutMs) {
   return createWhatsAppClient({ phoneNumberId: account.phoneNumberId, accessToken: 'test-credential', apiVersion: 'v26.0', fetchImpl, timeoutMs });
 }
 
+test('typing uses the WhatsApp read receipt for an incoming message, without sending a text', async () => {
+  const api = client(async (url, options) => {
+    assert.match(url, /\/messages$/);
+    assert.deepEqual(JSON.parse(options.body), {
+      messaging_product: 'whatsapp', status: 'read', message_id: 'wamid.inbound', typing_indicator: { type: 'text' },
+    });
+    return Response.json({ success: true });
+  });
+  assert.equal(await api.showTyping('wamid.inbound'), true);
+});
+
 test('sends an official Graph request for text and lists with callback correlation', async () => {
   const requests = [];
   const api = client(async (url, options) => {

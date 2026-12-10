@@ -155,6 +155,18 @@ export function createMetaConnection({ env = {}, db, fetchImpl = globalThis.fetc
       return boundedJson(response);
     }
     let persisted = false;
+    const connectionId = randomUUID();
+    async function finishConnection(status, summary) {
+      return db.runTransaction(async transaction => {
+        const [metadataSnapshot, connectionSnapshot] = await Promise.all([transaction.get(root), transaction.get(connection)]);
+        const metadata = metadataSnapshot.data();
+        if (!Number.isSafeInteger(metadata?.revision) || connectionSnapshot.data()?.connectionId !== connectionId) return false;
+        const at = iso(now());
+        transaction.update(connection, { status, ...(status === 'connected' ? { connectedAt: at } : { failedAt: at }) });
+        transaction.update(root, { whatsappConnection: { status, ...summary }, revision: metadata.revision + 1 });
+        return true;
+      });
+    }
     try {
       const exchange = await graph('oauth/access_token', { params: { client_id: appId, client_secret: env.META_APP_SECRET, code: input.code } });
       const accessToken = exchange.access_token;
@@ -170,8 +182,9 @@ export function createMetaConnection({ env = {}, db, fetchImpl = globalThis.fetc
       if (phone.id !== phoneNumberId || phone.platform_type !== 'CLOUD_API' || phone.is_on_biz_app !== true) {
         throw new MetaConnectionError(409, 'A Meta ainda não confirmou este número no WhatsApp Business e na API. A conexão anterior foi preservada.');
       }
+      const displayPhoneNumber = typeof phone.display_phone_number === 'string' ? phone.display_phone_number.slice(0, 40) : null;
       const record = {
-        appId, wabaId, phoneNumberId, status: 'verified',
+        connectionId, appId, wabaId, phoneNumberId, status: 'verified',
         token: encrypt(accessToken, key, additionalData), expiresAt: iso(expiresAtSeconds * 1000),
         verifiedAt: iso(now()), verifiedBy: profile.id, onBusinessApp: true,
       };
@@ -181,18 +194,20 @@ export function createMetaConnection({ env = {}, db, fetchImpl = globalThis.fetc
         if (!Number.isSafeInteger(metadata?.revision)) throw new Error('Operation not initialized');
         transaction.set(connection, record);
         transaction.update(root, { revision: metadata.revision + 1,
+          whatsappConnection: { status: 'verifying' },
           whatsappChannel: { mode: 'observe', generation: randomUUID(), changedAt: iso(now()) } });
       });
       persisted = true; tokenCache = undefined;
       const subscribed = await graph(wabaId + '/subscribed_apps', { method: 'POST', accessToken });
       if (subscribed.success !== true) throw new Error('WABA subscription rejected');
-      await connection.update({ status: 'connected', connectedAt: iso(now()) });
+      if (!await finishConnection('connected', { phoneNumberId, wabaId, displayPhoneNumber, expiresAt: record.expiresAt })) {
+        throw new MetaConnectionError(409, 'Outra tentativa de conexão foi registrada. Confira o estado do canal.');
+      }
       return { connected: true, mode: 'observe', onBusinessApp: true, phoneNumberId, wabaId,
-        displayPhoneNumber: typeof phone.display_phone_number === 'string' ? phone.display_phone_number.slice(0, 40) : null,
-        expiresAt: record.expiresAt };
+        displayPhoneNumber, expiresAt: record.expiresAt };
     } catch (error) {
       tokenCache = undefined;
-      if (persisted) await connection.update({ status: 'error', failedAt: iso(now()) }).catch(() => {});
+      if (persisted) await finishConnection('error').catch(() => {});
       if (error instanceof MetaConnectionError) throw error;
       throw new MetaConnectionError(502, 'Não foi possível concluir a conexão na Meta. Confira as permissões do app e tente novamente.');
     }

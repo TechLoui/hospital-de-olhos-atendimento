@@ -99,7 +99,7 @@ Antes de alterar a integração do número em uso:
 1. Usar o telefone confirmado `+556499748080` e conferir os aplicativos vinculados aos ativos reais. O WABA, o Phone Number ID e o parceiro atual foram identificados no Manager. Na sessão consultada, o portfólio “Hospital de Olhos Rio Verde” aparece como não verificado.
 2. Confirmar as permissões e a situação da integração atual com o parceiro. Se for necessário um novo Embedded Signup, definir o Tech Provider/Solution Partner responsável e usar uma versão atualmente suportada do cadastro.
 3. Usar o servidor HTTPS público já disponibilizado para validar a integração escolhida com as credenciais correspondentes. A prévia estática do Sites não executa o webhook; o endereço local também não recebe chamadas da Meta.
-4. Se a conferência indicar necessidade de cadastro, usar a opção oficial de conectar a conta existente do WhatsApp Business. A pessoa com o celular confirma a conexão pelo método apresentado pela Meta.
+4. Se a conferência indicar necessidade de cadastro, abrir **Conectar pela Meta** e depois **Continuar na Meta**. O painel inicia o [Embedded Signup v5](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/version-5). Escolher o WhatsApp Business existente e confirmar no celular responsável. A Meta apresenta o QR Code ou o código de confirmação.
 5. Confirmar os IDs e as credenciais correspondentes à integração escolhida. No fluxo de coexistência, a Meta orienta pular o registro convencional do número, pois ele já está registrado.
 
 ## Servidor

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createStore } from '../server/store.mjs';
 import { conversationQuickReplies } from '../src/quick-replies.js';
+import { createOutbox } from '../server/outbox.mjs';
+import { SUPPORT_WHATSAPP } from '../src/support-report.js';
 
 const root = 'hospitalOperations/main';
 const bootstrap = { id: 'root-admin', name: 'Admin inicial', email: 'admin@example.com' };
@@ -44,12 +46,13 @@ function firestoreFixture() {
   }
 
   function snapshot(data, path) {
-    return { id: ref(path).id, exists: data.has(path), data: () => structuredClone(data.get(path)) };
+    return { ref: ref(path), id: ref(path).id, exists: data.has(path), data: () => structuredClone(data.get(path)) };
   }
 
   function query(path, filters = [], sort, maximum = Infinity) {
     return {
       path, filters, sort, maximum,
+      get: async () => read(documents, query(path, filters, sort, maximum)),
       doc: (id) => ref(`${path}/${id}`),
       where: (...filter) => query(path, [...filters, filter], sort, maximum),
       orderBy: (field, direction = 'asc') => query(path, filters, [field, direction], maximum),
@@ -126,6 +129,84 @@ function inbound(id, options = {}) {
     recipient: '5564900000000', phone: '5564900000000', text: 'Olá', ...options,
   };
 }
+
+test('intake routes free text once and preserves explicit options, ownership and observation mode', async () => {
+  const db = firestoreFixture();
+  const seen = [];
+  const store = createStore(db, { automaticTyping: true, routeIntake: async value => {
+    seen.push(value);
+    return 'menu-exames';
+  } });
+  await store.init(bootstrap);
+  await store.configureChannelMode('active');
+  const phone = '5564900000001';
+  const request = inbound('wamid.free-text', { recipient: phone, phone, text: 'Quero agendar um exame' });
+  await store.act('system', request);
+  await store.act('system', request);
+  await store.act('system', inbound('wamid.existing', { recipient: phone, phone, text: 'Quero comprar lentes' }));
+  await store.act('system', inbound('wamid.explicit', { optionId: 'menu-recepcao', text: 'Exames' }));
+  const conversations = (await store.read(bootstrap.id)).conversations;
+  assert.equal(conversations.find(item => item.recipient === phone).departmentId, 'exames');
+  assert.equal(conversations.find(item => item.recipient === '5564900000000').departmentId, 'recepcao');
+  const jobs = db.collectionRows(`${root}/whatsappOutbox`);
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].typingMessageId, request.externalMessageId);
+  assert.match(jobs[0].body, /Exames/);
+  await store.configureChannelMode('observe');
+  await store.act('system', inbound('wamid.observing', { recipient: '5564900000002', phone: '5564900000002', text: 'Exame' }));
+  assert.equal(db.collectionRows(`${root}/whatsappOutbox`).length, 1);
+  assert.deepEqual(seen, ['Quero agendar um exame']);
+});
+
+test('an automatic reply checks the channel again after showing the typing indicator', async () => {
+  const db = firestoreFixture();
+  const store = createStore(db, { automaticTyping: true });
+  await store.init(bootstrap);
+  await store.configureChannelMode('active');
+  await store.act('system', inbound('wamid.typing'));
+  const calls = [];
+  const worker = createOutbox(db, {
+    async showTyping(id) {
+      calls.push(id);
+      await store.configureChannelMode('observe');
+      return true;
+    },
+    async sendMenu() { calls.push('sent'); return { id: 'wamid.outbound' }; },
+  }, { typingDelayMs: 0 });
+  await worker.runOnce();
+  assert.deepEqual(calls, ['wamid.typing']);
+  assert.equal(db.collectionRows(`${root}/whatsappOutbox`)[0].status, 'cancelled');
+});
+
+test('support reports queue once to the fixed contact and stop when the messaging window expires', async () => {
+  let now = Date.parse('2026-12-10T14:00:00Z');
+  const db = firestoreFixture();
+  const store = createStore(db, { now: () => now });
+  await store.init(bootstrap);
+  await store.configureChannelMode('observe');
+  const report = {
+    requestId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+    page: 'Visão geral',
+    description: 'A exportação não termina.',
+  };
+  const phone = SUPPORT_WHATSAPP;
+  await store.act('system', inbound('wamid.support', { recipient: phone, phone, externalAt: new Date(now).toISOString() }));
+  await assert.rejects(store.queueSupportReport(bootstrap.id, report), { code: 'channel_unavailable' });
+  await store.configureChannelMode('active');
+  await Promise.all([
+    store.queueSupportReport(bootstrap.id, report),
+    store.queueSupportReport(bootstrap.id, report),
+  ]);
+  const jobs = () => db.collectionRows(`${root}/whatsappOutbox`);
+  assert.equal(jobs().length, 1);
+  assert.equal(jobs()[0].to, phone);
+  assert.match(jobs()[0].body, /Aba: Visão geral/);
+  now += 86_400_000;
+  const worker = createOutbox(db, { sendText: () => assert.fail('Expired support report must not reach Meta.') }, { now: () => now });
+  await worker.runOnce();
+  assert.equal(jobs()[0].status, 'cancelled');
+  await assert.rejects(store.queueSupportReport(bootstrap.id, { ...report, requestId: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' }), { code: 'whatsapp_window_closed' });
+});
 
 test('preserves deduplicated inbound media through intake and enforces conversation-scoped file access', async () => {
   const db = firestoreFixture();

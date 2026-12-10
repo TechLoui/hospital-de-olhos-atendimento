@@ -2,15 +2,20 @@
   "name": "hospital-de-olhos-atendimento",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "node scripts/serve.mjs",
     "build": "node scripts/build.mjs",
+    "package:hostinger": "node scripts/package-hostinger.mjs",
     "start": "node --env-file-if-exists=.env server/main.mjs",
     "bootstrap": "node --env-file-if-exists=.env server/bootstrap.mjs",
     "test": "node --test"
   },
   "dependencies": {
-    "firebase-admin": "14.5.0"
+    "@whiskeysockets/baileys": "7.2.0",
+    "firebase-admin": "14.5.0",
+    "qrcode": "1.5.4"
   }
 }

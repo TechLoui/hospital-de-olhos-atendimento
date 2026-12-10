@@ -376,8 +376,11 @@ function saveSettings(state, draft, at) {
   settings.capacity = positiveInteger(settings.capacity, 20, 'Informe uma capacidade entre 1 e 20.');
   settings.slaMinutes = positiveInteger(settings.slaMinutes, 120, 'Informe uma meta de resposta entre 1 e 120 minutos.');
   state.settings = settings;
-  record(state, 'Regras de distribuição e atendimento atualizadas.', at);
-  dispatchQueue(state, at);
+  const updatesRouting = Object.hasOwn(draft, 'routing') || Object.hasOwn(draft, 'capacity');
+  const updatesSla = Object.hasOwn(draft, 'slaMinutes');
+  record(state, updatesRouting && updatesSla ? 'Regras de distribuição e atendimento atualizadas.'
+    : updatesRouting ? 'Regras de distribuição atualizadas.' : 'Meta de primeira resposta atualizada.', at);
+  if (updatesRouting) dispatchQueue(state, at);
 }
 
 function updateLead(state, action, at) {

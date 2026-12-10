@@ -54,6 +54,8 @@ O teste usa contas e contatos fictícios, duas sessões e um cliente Graph simul
 
 ## Ativar o WhatsApp
 
+Para conectar pelo menu **Aparelhos conectados** do WhatsApp Business, veja [Pareamento por QR Code](docs/whatsapp-device.md).
+
 Os dados do número do hospital e as etapas pendentes estão no [guia de conexão da Meta](docs/whatsapp-meta.md). Para manter um número existente no aplicativo WhatsApp Business, o fluxo de [coexistência](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users/) exige Embedded Signup por um Tech Provider ou Solution Partner. A Meta indica o método de confirmação no cadastro.
 
 Preencha as seis variáveis `META_*` de `.env.example` no servidor. Use a versão Graph habilitada para o aplicativo. Configure `https://<domínio>/webhooks/whatsapp` como callback, use o mesmo token de verificação e assine os campos `messages` e `smb_message_echoes`. O webhook confere a assinatura sobre o corpo bruto e aceita somente os eventos da conta e do número configurados. Textos enviados pelo aplicativo do celular são acrescentados ao histórico sem iniciar o pré-atendimento ou alterar a distribuição. A importação do histórico anterior, a sincronização de contatos e os demais tipos de eco ainda não estão implementados.

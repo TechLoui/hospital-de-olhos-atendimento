@@ -1,29 +1,46 @@
-const scenes = {
-  dashboard: ['workspace-photo', 'overview'],
-  inbox: ['routing-scene', 'conversation'],
-  leads: ['routing-scene', 'followup'],
-  reports: ['insights-scene', 'insights'],
-  team: ['team-scene', 'people'],
-  roles: ['workspace-scene', 'access'],
-  departments: ['team-scene', 'departments'],
-  flow: ['routing-scene', 'routing'],
-  categories: ['workspace-scene', 'classification'],
-  'quick-replies': ['routing-scene', 'conversation'],
-  automation: ['routing-scene', 'automation'],
-  whatsapp: ['routing-scene', 'channel'],
-  settings: ['workspace-scene', 'preferences'],
-  audit: ['workspace-scene', 'history'],
+import { icon } from './ui.js';
+
+const sectionMarks = {
+  dashboard: ['activity', 'blue'],
+  inbox: ['message-circle', 'blue'],
+  leads: ['funnel', 'sand'],
+  reports: ['chart', 'blue'],
+  team: ['users', 'jade'],
+  roles: ['shield', 'jade'],
+  departments: ['building', 'jade'],
+  flow: ['flow', 'sand'],
+  categories: ['list-checks', 'sand'],
+  'quick-replies': ['message-square', 'violet'],
+  automation: ['sparkles', 'violet'],
+  whatsapp: ['whatsapp', 'jade'],
+  settings: ['sliders', 'blue'],
+  audit: ['timeline', 'violet'],
 };
 
-/** Decorative art never represents connectivity, load, approval or delivery. */
-export function renderSectionArt(page) {
-  const scene = scenes[page];
-  if (!scene) return '';
-  const [asset, motion] = scene;
-  return `<span class="section-art section-art-${motion}${page === 'dashboard' ? ' section-art-photo' : ''}" data-section-art="${page}" aria-hidden="true">
-    <span class="section-art-orbit"></span><span class="section-art-line"></span>
-    <img src="/brand/scenes/${asset}-v3.webp" alt="" width="160" height="120" decoding="async">
-  </span>`;
+export function visualMark(glyph, tone, size = 24) {
+  return `<span class="visual-mark" data-tone="${tone}" aria-hidden="true">${icon(glyph, size)}</span>`;
+}
+
+export function sectionMark(page, size) {
+  return visualMark(...(sectionMarks[page] ?? sectionMarks.dashboard), size);
+}
+
+const departmentMarks = [
+  [/recepcao principal|entrada principal/, 'main-entrance', 'indigo'],
+  [/recepcao|acolhimento/, 'reception-bell', 'blue'],
+  [/secretaria/, 'medical-record', 'plum'],
+  [/exame|diagnostico/, 'exam-scan', 'jade'],
+  [/cirurgia|cirurgico/, 'surgery-care', 'rose'],
+  [/lente|otica/, 'optical-lenses', 'violet'],
+  [/caixa|financeir|faturamento/, 'cash-register', 'sand'],
+  [/agendament|consulta/, 'calendar', 'cyan'],
+  [/convenio|plano de saude/, 'health-card', 'olive'],
+];
+
+export function departmentMark(department, size = 23) {
+  const key = String(department?.name ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+  const match = departmentMarks.find(([pattern]) => pattern.test(key));
+  return match ? visualMark(match[1], match[2], size) : visualMark('building', 'blue', size);
 }
 
 /** Live state refreshes must not replay page entrances while somebody works. */

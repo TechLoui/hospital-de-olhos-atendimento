@@ -198,52 +198,6 @@ img{display:block;max-width:100%}
 @media (prefers-reduced-motion: reduce) {
   .auth-loading { animation: none; }
 }
-.auth-profile { display: grid; gap: 18px; }
-.auth-profile-actor {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.auth-profile-actor strong, .auth-profile-actor small { display: block; }
-.auth-profile-actor small {
-  margin-top: 3px;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-.auth-profile-presence {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: 10px;
-}
-.auth-profile-presence .field { flex: 1 1 170px; }
-.auth-profile-photo {
-  display: grid;
-  gap: 8px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--border);
-}
-.auth-profile-photo .field input[type=file] { padding: 7px; }
-.auth-profile-photo .field input::file-selector-button {
-  margin-right: 9px;
-  border: 0;
-  border-radius: 5px;
-  padding: 4px 7px;
-  background: #edf4fb;
-  color: #335b83;
-}
-.auth-profile-photo-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.demo-profile-tools summary {
-  cursor: pointer;
-  color: var(--muted);
-  font-size: .8rem;
-  font-weight: 650;
-}
-.demo-profile-tools form { margin-top: 9px; }
 .notification-row.notice-unread > i {
   flex: none;
   width: 7px;

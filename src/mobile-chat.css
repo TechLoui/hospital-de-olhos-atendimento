@@ -2,8 +2,6 @@
 .inbox-menu-trigger,.inbox-mobile-tools,.inbox-filter-toggle,.conversation-overflow,.mobile-claim { display: none; }
 .inbox-search-row { display: flex; min-width: 0; gap: 8px; }
 .inbox-search-row .search-box { flex: 1; min-width: 0; }
-.inbox-department-panel { min-width: 0; }
-.inbox-department-panel .inbox-dept-filter { width: 100%; }
 .lente-shell .chat-composer textarea {
   display: block; flex: 1; width: 100%; min-width: 0; min-height: 46px; max-height: 132px;
   margin: 0; padding: 11px 14px; border: 1px solid var(--border); border-radius: 11px;
@@ -26,7 +24,7 @@
   }
   #app[data-section="inbox"] .main-shell { height: 100%; min-height: 0; }
   #app[data-section="inbox"] .topbar,#app[data-section="inbox"] .workspace-footer,
-  #app[data-section="inbox"] .inbox-page-head { display: none; }
+  #app[data-section="inbox"] .inbox-desktop-title { display: none; }
   #app[data-section="inbox"] .main-content { padding: 0; max-width: none; min-height: 0; overflow: hidden; }
   #app[data-section="inbox"] .lente-inbox-page { min-height: 0; height: 100%; }
   #app[data-section="inbox"] .inbox-layout {
@@ -51,14 +49,19 @@
   .lente-shell .inbox-search-row input { min-height: 26px; padding: 0; font-size: 1rem; color: var(--ink); line-height: 1.5; }
   .lente-shell .inbox-search-row .search-box > svg { color: var(--muted); }
   .lente-shell .inbox-filter-toggle { position: relative; display: inline-grid; width: 44px; min-width: 44px; min-height: 46px; height: 46px; border-radius: 13px; background: var(--surface-soft); color: var(--muted); }
-  .inbox-filter-toggle[aria-expanded="true"],.inbox-filter-toggle.has-filter { color: var(--blue); background: var(--surface-selected); }
+  .lente-shell .inbox-filter-toggle:is([aria-expanded="true"],.has-filter) { color: var(--blue); background: var(--surface-selected); }
   .inbox-filter-toggle > i { position: absolute; top: 6px; right: 6px; width: 6px; height: 6px; border-radius: 50%; background: var(--blue); }
   .lente-shell .inbox-tabs { display: flex; gap: 8px; overflow-x: auto; padding: 1px 0; border: 0; scrollbar-width: none; }
   .lente-shell .inbox-tabs button { min-height: 44px; flex-shrink: 0; gap: 6px; padding: 7px 13px; border: 0; border-radius: 22px; background: var(--surface-soft); color: var(--muted); font-size: .875rem; line-height: 1.4; font-weight: 500; white-space: nowrap; }
   .lente-shell .inbox-tabs button.is-active { color: var(--blue); background: var(--surface-selected); font-weight: 600; }
   .lente-shell .inbox-tab-count { min-width: 19px; padding: 1px 5px; border-radius: 12px; background: var(--surface); color: var(--blue); font-size: .75rem; }
-  .lente-shell .inbox-department-panel .inbox-dept-filter { min-height: 44px; border-radius: 12px; padding-inline: 12px; background: var(--surface-soft); border: 0; }
-  .lente-shell .inbox-department-panel select { min-height: 44px; font-size: 1rem; }
+  .lente-shell .lente-inbox-page .inbox-dept-filter { display: none; }
+  .inbox-department-panel {
+    inset-inline: max(17px, env(safe-area-inset-left)) max(17px, env(safe-area-inset-right));
+    inset-block-start: calc(100% - 6px);
+    max-height: clamp(96px, calc(var(--app-viewport-height, 100dvh) - 250px), 330px);
+  }
+  .inbox-department-option { font-size: .875rem; }
   .lente-shell .conversation-list { min-height: 0; margin: 0; padding: 0 0 10px; border: 0; overscroll-behavior: contain; scrollbar-width: thin; }
   .lente-shell .conversation-item { position: relative; align-items: center; min-height: 94px; gap: 13px; padding: 14px max(18px,env(safe-area-inset-right)) 14px max(18px,env(safe-area-inset-left)); border: 0; background: var(--surface); box-shadow: none; }
   .lente-shell .conversation-item::after { content: ''; position: absolute; bottom: 0; right: 18px; left: 79px; height: 1px; background: color-mix(in srgb,var(--border) 68%,transparent); }
@@ -126,7 +129,7 @@
 
 @media (max-width: 760px) {
   .lente-shell .main-content:not(:has(.lente-inbox-page)) { padding: 21px 16px 24px; }
-  .lente-shell .main-content .page-head:not(.inbox-page-head) { padding-bottom: 0; border-bottom: 0; gap: 17px; margin-bottom: 22px; }
+  .lente-shell .main-content .page-head { padding-bottom: 0; border-bottom: 0; gap: 17px; margin-bottom: 22px; }
   .lente-shell .main-content .page-head h1 { font-size: 1.5rem; letter-spacing: -.035em; }
   .lente-shell .section-heading { gap: 11px; }
   .lente-shell .section-art:not(.section-art-photo),.lente-shell .section-art:not(.section-art-photo) img { width: 50px; height: 54px; flex-basis: 50px; }

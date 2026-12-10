@@ -439,6 +439,17 @@ export function createWhatsAppClient({
 
   return {
     getMedia,
+    async showTyping(messageId) {
+      const id = opaqueId(messageId, 512);
+      if (!id) throw new TypeError('O indicador de digitação precisa de uma mensagem recebida.');
+      const response = await fetchImpl(endpoint, {
+        method: 'POST', headers: { Authorization: `Bearer ${await bearerToken()}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messaging_product: 'whatsapp', status: 'read', message_id: id, typing_indicator: { type: 'text' } }),
+        redirect: 'error', signal: AbortSignal.timeout(Math.min(timeoutMs, 2_000)),
+      });
+      await response.body?.cancel();
+      return response.ok;
+    },
     sendText(to, text, options) {
       return send(to, { type: 'text', text: { body: requireText(text, 4096, 'A mensagem'), preview_url: false } }, options);
     },

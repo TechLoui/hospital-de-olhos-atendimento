@@ -28,11 +28,15 @@ async function fetchApi(path, options = {}) {
 
 export async function discoverProduction() {
   const response = await fetchApi('config');
-  if (response.status === 404 || (response.ok && !isJson(response))) return null;
+  const requiresServer = globalThis.document?.querySelector('meta[name="hospital-runtime"]')?.content === 'production';
+  if (response.status === 404 || (response.ok && !isJson(response))) {
+    if (requiresServer) throw new ApiError(503, 'Não foi possível conectar ao servidor da central. Confira a publicação e tente novamente.');
+    return null;
+  }
   if (!response.ok) throw new ApiError(response.status, 'A central está temporariamente indisponível.');
   const config = await response.json().catch(() => null);
   if (config?.mode === 'production') return config;
-  if (config?.mode === 'demo') return null;
+  if (config?.mode === 'demo' && !requiresServer) return null;
   throw new ApiError(502, 'O servidor retornou uma configuração inválida.');
 }
 
@@ -60,12 +64,16 @@ export const productionClient = {
   resetPassword: (email) => request('password-reset', { email }),
   savePhoto: (data) => request('profile/photo', { data }),
   readNotifications: () => request('notifications/read', {}),
+  reportProblem: (report) => request('support/report', report),
   testClassification: (text) => request('automation/test', { text }),
+  testIntake: (text) => request('automation/intake-test', { text }),
   draftMessage: (value) => request('automation/draft', value),
   previewCampaign: (campaignId) => request('campaigns/preview', { campaignId }),
   launchCampaign: (value) => request('campaigns/launch', value),
   beginMetaConnection: () => request('integrations/meta/begin', {}),
   completeMetaConnection: (value) => request('integrations/meta/complete', value),
+  beginDeviceConnection: () => request('integrations/device/begin', {}),
+  deviceConnectionStatus: () => request('integrations/device'),
 };
 
 export function watchProductionState({ onState, onOpen, onError, onSessionEnded }) {

@@ -4,7 +4,9 @@ export function getAutomationCapabilities(env = process.env) {
   const aiConfigured = typeof env.DEEPSEEK_API_KEY === 'string' && /^[\x21-\x7E]{1,4096}$/.test(env.DEEPSEEK_API_KEY)
     && typeof env.DEEPSEEK_MODEL === 'string' && /^[a-zA-Z0-9._:-]{1,128}$/.test(env.DEEPSEEK_MODEL);
   const externalAiAllowed = env.AUTOMATION_EXTERNAL_AI_ALLOWED === 'true';
-  return { provider: 'deepseek', rulesAvailable: true, aiConfigured, externalAiAllowed, aiAvailable: aiConfigured && externalAiAllowed, generationAvailable: aiConfigured && externalAiAllowed, campaignSendingAvailable: false };
+  const aiAvailable = aiConfigured && externalAiAllowed;
+  const intakeRouting = env.WHATSAPP_INTAKE_ROUTING_ENABLED === 'true' ? (aiAvailable ? 'deepseek' : 'rules') : 'menu';
+  return { provider: 'deepseek', rulesAvailable: true, aiConfigured, externalAiAllowed, aiAvailable, generationAvailable: aiAvailable, campaignSendingAvailable: false, intakeRouting };
 }
 
 function sanitizedUtterance(value) {

@@ -88,12 +88,21 @@ export async function prepareMetaBusiness({ config, begin, complete, onProgress 
         if (payload?.type !== 'WA_EMBEDDED_SIGNUP') return;
         if (payload.event === 'CANCEL') return fail('Conexão cancelada na Meta. Nenhuma confirmação foi aplicada à central.');
         if (payload.event === 'ERROR') return fail('A Meta não concluiu a conexão. Confira a elegibilidade do número e tente novamente.');
-        if (payload.event !== finishEvent || !/^\d{1,30}$/.test(payload.data?.waba_id ?? '')) return;
-        // Coexistence session logging may return only waba_id. The server is
-        // pinned to the hospital phone and independently verifies its ownership.
-        const phoneNumberId = payload.data?.phone_number_id ?? config.phoneNumberId;
+        if (payload.event === 'FINISH') return fail('Na Meta, escolha conectar o número existente do WhatsApp Business para manter o aplicativo no celular.');
+        if (payload.event !== finishEvent) return;
+        const details = payload.data;
+        const v5 = Array.isArray(details?.messaging_account_ids);
+        // v5 returns Messaging account IDs. Older coexistence events supply
+        // waba_id and may omit the phone. The server still verifies both assets.
+        const wabaId = v5 ? config.wabaId : details?.waba_id;
+        const phoneNumberId = v5 ? details.phone_number_id : details?.phone_number_id ?? config.phoneNumberId;
+        if ((v5 && (details.is_on_biz_app !== true || !details.messaging_account_ids.includes(config.wabaId)))
+          || !/^\d{1,30}$/.test(wabaId ?? '') || (config.wabaId && wabaId !== config.wabaId)) {
+          return fail('A Meta não confirmou a conta WhatsApp Business autorizada do hospital.');
+        }
         if (!/^\d{1,30}$/.test(phoneNumberId ?? '')) return fail('A Meta não identificou o número autorizado. Inicie a conexão novamente.');
-        eventData = { ...payload.data, phone_number_id: phoneNumberId }; void submit();
+        if (config.phoneNumberId && phoneNumberId !== config.phoneNumberId) return fail('O número selecionado na Meta é diferente do número autorizado do hospital.');
+        eventData = { waba_id: wabaId, phone_number_id: phoneNumberId }; void submit();
       }
       window.addEventListener('message', receive);
       try {
@@ -105,7 +114,7 @@ export async function prepareMetaBusiness({ config, begin, complete, onProgress 
           }
           code = receivedCode; void submit();
         }, { config_id: config.configId, response_type: 'code', override_default_response_type: true,
-          extras: { setup: {}, featureType: 'whatsapp_business_app_onboarding', sessionInfoVersion: '3' } });
+          extras: { version: 'v5' } });
       } catch { fail('Não foi possível abrir a janela da Meta. Permita os pop-ups desta página e tente novamente.'); }
     });
   }

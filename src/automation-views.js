@@ -1,7 +1,7 @@
 import { can, getVisibleLeads } from './operations.js';
 import { getCampaignRecipientPreview } from './automation.js';
 import { badge, esc, fmtDate, icon, selectOptions, wizardForm } from './ui.js';
-import { renderSectionArt } from './page-identity.js';
+import { visualMark } from './page-identity.js';
 
 const field = (label, control, hint = '') => `<label class="field"><span>${esc(label)}</span>${control}${hint ? `<small>${esc(hint)}</small>` : ''}</label>`;
 const departmentName = (state, id) => state.departments.find(item => item.id === id)?.name ?? 'Sem destino';
@@ -61,6 +61,24 @@ function classificationTest(view, hasTopics, automation, capability) {
   </form>`;
 }
 
+function initialRouting(state, automation) {
+  const options = state.flow.options.filter(option => state.departments.some(department => department.id === option.departmentId && department.active));
+  const ready = state.automationCapabilities?.aiAvailable;
+  const rows = options.map(option => {
+    const phrases = automation.intakeRules?.find(rule => rule.optionId === option.id)?.phrases ?? [];
+    return `<li class="automation-topic-row intake-training-row"><span class="automation-topic-icon">${icon('flow', 19)}</span>
+      <div class="automation-topic-copy"><strong>${esc(option.label)}</strong><p>${esc(departmentName(state, option.departmentId))}</p>
+      ${phrases.length ? `<div class="automation-keywords">${phrases.map(phrase => `<span>${esc(phrase)}</span>`).join('')}</div>` : ''}</div>
+      ${editButton('Ensinar', 'intake-rule', option.id)}</li>`;
+  }).join('');
+  return `<div class="automation-two-columns"><div>${rows ? `<ul class="automation-topic-list">${rows}</ul>` : '<p class="automation-integration-note">Cadastre opções com departamentos ativos no Pré-atendimento.</p>'}</div>
+    <form class="admin-form automation-test-form" data-form="testIntake">
+      ${field('Mensagem de exemplo', '<textarea name="text" rows="3" required maxlength="800" placeholder="Ex.: Quero saber se meu laudo está pronto"></textarea>', 'Use uma frase fictícia, sem dados de pacientes.')}
+      <button class="btn btn-secondary" type="submit"${rows && state.mode === 'production' ? '' : ' disabled'}>${icon('play', 16)} Testar encaminhamento</button>
+      <output data-intake-result aria-live="polite">${ready ? 'DeepSeek configurada no servidor.' : state.mode === 'production' ? 'Teste disponível com as regras locais.' : 'Teste disponível na central autenticada.'}</output>
+    </form></div>`;
+}
+
 function campaignRows(state, campaigns) {
   if (!campaigns.length) return empty('send', 'Prepare a comunicação com os contatos', 'Organize o assunto, o público e o modelo aprovado pela Meta. Preparar uma campanha não envia mensagens.', addButton('Criar rascunho', 'campaign'));
   const capability = state.automationCapabilities?.campaigns ?? {};
@@ -94,6 +112,7 @@ export function renderCampaignPreview(preview) {
   return `<form class="dialog-body admin-form automation-launch-form" data-form="launchCampaign" novalidate>
     <input type="hidden" name="campaignId" value="${esc(preview.campaignId)}"><input type="hidden" name="nonce" value="${esc(preview.nonce || '')}"><input type="hidden" name="confirmCount" value="${count}">
     <div class="automation-launch-summary"><strong>${count}</strong><div><h3>${count === 1 ? 'contato elegível nesta prévia' : 'contatos elegíveis nesta prévia'}</h3><p>${esc(preview.campaignName || '')}</p></div></div>
+    ${Number.isInteger(preview.intervalSeconds) ? `<p class="automation-integration-note">Intervalo mínimo de ${preview.intervalSeconds} segundos entre os envios de campanha.</p>` : ''}
     ${!launchable ? `<p class="automation-launch-blocked" role="status">${icon('lock', 18)}<span>${esc(preview.reason || (count ? 'O envio está indisponível. Confira a conexão e as regras da campanha.' : 'Nenhum contato está elegível para esta campanha.'))}</span></p>` : ''}
     <section class="automation-template-preview"><div><h3>Mensagem aprovada na Meta</h3><span>${esc(preview.template?.name || '')} · ${esc(preview.template?.language || '')}</span></div>${preview.template?.header ? `<strong>${esc(preview.template.header)}</strong>` : ''}<p>${esc(preview.template?.body || '')}</p>${preview.template?.footer ? `<small>${esc(preview.template.footer)}</small>` : ''}</section>
     <p class="automation-integration-note">Este é o texto do modelo aprovado consultado na Meta. A sugestão gerada pela IA não é usada automaticamente no envio.</p>
@@ -126,9 +145,12 @@ export function renderAutomation({ state, view = {} }) {
   const topics = automation.topics ?? [];
   const campaigns = automation.campaigns ?? [];
   const activeTopics = topics.filter(topic => topic.active);
+  const intake = state.automationCapabilities?.intakeRouting;
+  const intakeLabel = intake === 'deepseek' ? 'Encaminhamento com DeepSeek' : intake === 'rules' ? 'Encaminhamento por palavras-chave' : 'Encaminhamento pelo menu';
   return `<div class="lente-admin lente-admin-automation">
-    <header class="page-head admin-header"><div class="section-heading">${renderSectionArt('automation')}<div class="admin-header-copy"><h1>Automação e IA</h1><p class="page-description">Organize os assuntos das conversas e prepare o acompanhamento de cada contato.</p></div></div><div class="page-actions">${addButton('Novo assunto', 'topic')}</div></header>
-    <div class="automation-overview"><div>${icon('tag', 19)}<span><strong>${activeTopics.length}</strong> assuntos ativos</span></div><div>${icon('flow', 19)}<span>${automation.settings?.classificationEnabled ? 'Classificação ativada' : 'Classificação pausada'}</span></div><div>${icon('send', 19)}<span><strong>${campaigns.length}</strong> campanhas cadastradas</span></div></div>
+    <header class="page-head admin-header"><h1 class="sr-only">Automação e IA</h1><p class="page-description">Assuntos, encaminhamento e campanhas.</p><div class="page-actions">${addButton('Novo assunto', 'topic')}</div></header>
+    <div class="automation-overview"><div>${visualMark('tag', 'violet', 19)}<span><strong>${activeTopics.length}</strong> assuntos ativos</span></div><div>${visualMark('flow', intake === 'deepseek' ? 'jade' : 'sand', 19)}<span>${intakeLabel}</span></div><div>${visualMark('send', 'blue', 19)}<span><strong>${campaigns.length}</strong> campanhas cadastradas</span></div></div>
+    ${panel('Encaminhamento inicial', 'Ensine frases para cada opção do pré-atendimento e teste o destino antes de usar.', initialRouting(state, automation), '', 'automation-topics')}
     ${panel('Assuntos e destinos', 'Os assuntos são definidos pelo hospital e identificam o motivo do contato.', topicRows(state, topics), '', 'automation-topics')}
     <div class="automation-two-columns">${panel('Como classificar', 'Escolha o método e o momento da revisão.', settingsPanel(state, automation))}${panel('Teste antes de ativar', 'Confira como uma mensagem de exemplo será classificada.', classificationTest(view, activeTopics.length > 0, automation, state.automationCapabilities))}</div>
     ${panel('Campanhas', 'Envios usam modelos aprovados e contatos com consentimento registrado.', campaignRows(state, campaigns), campaigns.length ? addButton('Novo rascunho', 'campaign') : '', 'automation-campaigns')}
@@ -164,6 +186,14 @@ function campaignModal(state, id) {
 }
 
 export function renderAutomationModal({ name, id, state, view = {} }) {
+  if (name === 'intake-rule' && can(state, 'manageSettings')) {
+    const option = state.flow.options.find(option => option.id === id);
+    if (!option) return '';
+    const phrases = automationState(state).intakeRules?.find(rule => rule.optionId === id)?.phrases ?? [];
+    return modal('Ensinar encaminhamento', `${option.label} · ${departmentName(state, option.departmentId)}`, `<form data-form="saveIntakeRule" class="dialog-body admin-form">
+      <input type="hidden" name="id" value="${esc(id)}">${field('Frases que indicam esse assunto', `<textarea name="phrases" rows="6" maxlength="972" placeholder="Ex.: quero saber quando meu laudo fica pronto">${esc(phrases.join('\n'))}</textarea>`, 'Use até 12 frases fictícias, uma por linha. A opção e o destino são definidos no Pré-atendimento.')}
+      <div class="dialog-foot admin-form-footer"><button type="submit" class="btn btn-primary">${icon('check', 16)} Salvar exemplos</button></div></form>`);
+  }
   if (name === 'lead-classification' && can(state, 'viewLeads')) {
     const lead = getVisibleLeads(state).find(item => item.id === id);
     if (!lead) return '';

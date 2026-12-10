@@ -3,7 +3,8 @@ import { once } from 'node:events';
 import test from 'node:test';
 import { createHospitalServer } from '../server/http.mjs';
 import { createClassifier, getAutomationCapabilities } from '../server/automation.mjs';
-import { initialState } from '../src/operations.js';
+import { applyAction, initialState } from '../src/operations.js';
+import { applyAutomationAction } from '../src/automation.js';
 
 async function serverFixture(context, options = {}) {
   const state = { ...initialState(), revision: 1, automation: {
@@ -24,7 +25,7 @@ async function serverFixture(context, options = {}) {
     } },
     appOrigin: 'http://127.0.0.1', staticDirectory: process.cwd(), classifier,
     automationCapabilities: getAutomationCapabilities({}),
-    campaigns: options.campaigns, wakeOutbox: options.wakeOutbox, ready: options.ready,
+    campaigns: options.campaigns, wakeOutbox: options.wakeOutbox, ready: options.ready, device: options.device,
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   context.after(async () => { server.stopStreams(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
@@ -38,6 +39,62 @@ async function serverFixture(context, options = {}) {
   }
   return { state, request, externalCalls: () => externalCalls };
 }
+
+test('device pairing and its short-lived QR are restricted to the administrator endpoint', async context => {
+  const qr = 'data:image/png;base64,ZmFrZQ==';
+  let starts = 0;
+  const { request } = await serverFixture(context, { device: {
+    snapshot: ({ includeQr } = {}) => ({ configured: true, status: 'qr', ...(includeQr && { qr }) }),
+    connected: () => false,
+    begin: () => { starts++; return { configured: true, status: 'connecting' }; },
+  } });
+  const path = '/api/integrations/device';
+  assert.equal((await request(path)).status, 401);
+  assert.equal((await request(path, 'scope-supervisor')).status, 403);
+  assert.equal((await request(`${path}/begin`, 'scope-supervisor', {})).status, 403);
+  assert.equal((await request(`${path}/begin`, 'admin', {})).status, 202);
+  assert.equal(starts, 1);
+  assert.equal((await request(path, 'admin')).data.qr, qr);
+  assert.deepEqual((await request('/api/state', 'admin')).data.state.integrations.device, { configured: true, status: 'qr' });
+  assert.equal((await request('/api/state', 'scope-supervisor')).data.state.integrations, undefined);
+});
+
+test('saving distribution and response time updates only the preferences sent by each form', async context => {
+  const { state, request } = await serverFixture(context, { store: {
+    async act(id, action) {
+      Object.assign(state, applyAction({ ...state, currentUserId: id }, action));
+      return state;
+    },
+  } });
+  const save = settings => request('/api/actions', 'admin', { type: 'saveSettings', settings });
+  assert.equal((await save({ routing: 'least_load', capacity: 5 })).status, 200);
+  assert.equal((await save({ slaMinutes: 17 })).status, 200);
+  assert.deepEqual(state.settings, { routing: 'least_load', capacity: 5, slaMinutes: 17 });
+  assert.equal((await save({ routing: 'fifo' })).status, 200);
+  assert.deepEqual(state.settings, { routing: 'fifo', capacity: 5, slaMinutes: 17 });
+  assert.equal((await save({})).status, 400);
+  assert.equal((await save({ routing: 'least_load', capacity: 4, slaMinutes: 12 })).status, 200);
+  assert.deepEqual(state.settings, { routing: 'least_load', capacity: 4, slaMinutes: 12 });
+});
+
+test('administrators can teach and test the initial route without queuing a message', async context => {
+  let queued = 0;
+  const { state, request } = await serverFixture(context, { wakeOutbox: () => { queued++; }, store: {
+    async act(id, action) {
+      Object.assign(state, applyAutomationAction({ ...state, currentUserId: id }, action, { actorId: id }));
+      return state;
+    },
+  } });
+  const option = state.flow.options.find(item => item.departmentId === 'exames');
+  const rule = { optionId: option.id, phrases: ['Conferir o prazo do laudo'] };
+  const sample = { text: 'Olá, queria conferir o prazo do laudo' };
+  assert.equal((await request('/api/actions', 'admin', { type: 'saveIntakeRule', rule })).status, 200);
+  assert.equal((await request('/api/automation/intake-test', 'scope-supervisor', sample)).status, 403);
+  const result = await request('/api/automation/intake-test', 'admin', sample);
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.data, { result: { optionId: option.id, departmentName: 'Exames', optionLabel: option.label, source: 'rules' }, aiAvailable: false });
+  assert.equal(queued, 0);
+});
 
 test('automation HTTP endpoints restrict administration, report disabled AI honestly and scope projected data', async context => {
   const { request, externalCalls } = await serverFixture(context);

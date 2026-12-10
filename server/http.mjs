@@ -95,7 +95,7 @@ function userFacingState(state, whatsappConfigured) {
   }
   const departmentScope = actor.role === 'admin' ? state.departments : state.departments.filter(d => actor.departmentIds.includes(d.id));
   const conversations = getVisibleConversations(state).map(item => {
-    const { recipient, ...visible } = item;
+    const { recipient, intakeOptionId, ...visible } = item;
     return visible;
   });
   return {
@@ -171,6 +171,11 @@ function cleanAction(input) {
     case 'saveAutomationSettings':
     case 'saveCampaign':
       return { type, ...(type === 'saveTopic' ? { topic: input.topic } : type === 'saveCampaign' ? { campaign: input.campaign } : { settings: input.settings }) };
+    case 'saveIntakeRule': {
+      const item = input.rule;
+      if (!item || !Array.isArray(item.phrases) || item.phrases.length > 12) throw badInput();
+      return { type, rule: { optionId: id(item.optionId), phrases: item.phrases.map(phrase => string(phrase, 80, true)) } };
+    }
     case 'saveQuickReply': {
       const item = input.quickReply;
       if (!item || !Array.isArray(item.departmentIds) || item.departmentIds.length > 50) throw badInput();
@@ -242,10 +247,13 @@ function cleanAction(input) {
     }
     case 'saveSettings': {
       const item = input.settings;
-      if (!item) throw badInput();
-      return { type, settings: {
-        routing: string(item.routing, 20, true), capacity: integer(item.capacity), slaMinutes: integer(item.slaMinutes),
-      } };
+      if (!item || typeof item !== 'object' || Array.isArray(item)) throw badInput();
+      const settings = {};
+      if (Object.hasOwn(item, 'routing')) settings.routing = string(item.routing, 20, true);
+      if (Object.hasOwn(item, 'capacity')) settings.capacity = integer(item.capacity);
+      if (Object.hasOwn(item, 'slaMinutes')) settings.slaMinutes = integer(item.slaMinutes);
+      if (Object.keys(settings).length === 0) throw badInput();
+      return { type, settings };
     }
     default:
       throw new HttpError(400, 'Ação não disponível no ambiente de atendimento.');
@@ -269,7 +277,8 @@ function loginThrottle() {
   };
 }
 
-export function createHospitalServer({ store, accounts, webhook, appOrigin, staticDirectory, ready, wakeOutbox = () => {}, mediaClient, classifier, automationCapabilities = {}, metaConnection, campaigns }) {
+export function createHospitalServer({ store, accounts, webhook, device, appOrigin, staticDirectory, ready, wakeOutbox = () => {}, mediaClient, classifier, automationCapabilities = {}, metaConnection, campaigns }) {
+  const intakeTest = createIntakeRouter(classifier);
   const origin = new URL(appOrigin);
   const secure = origin.protocol === 'https:';
   const cookieName = secure ? '__Host-ho_session' : 'ho_local_session';
@@ -293,11 +302,19 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
   }
 
   function project(state) {
-    const result = userFacingState(state, Boolean(webhook));
+    const result = userFacingState(state, Boolean(webhook || device));
+    if (device) result.whatsapp.connected = device.connected();
     const actor = currentUser(state);
     if (!actor.mustChangePassword && actor.role === 'admin') {
       result.automationCapabilities = { ...automationCapabilities, campaigns: campaigns?.publicConfig() ?? { configured: false, maxRecipients: 100, reason: 'Os envios ainda precisam ser habilitados após a conferência do canal.' } };
-      result.integrations = { meta: metaConnection?.publicConfig() ?? { configured: false, reason: 'A conexão pelo WhatsApp Business ainda precisa ser habilitada na Meta.' } };
+      const meta = metaConnection?.publicConfig() ?? { configured: false, reason: 'A conexão pelo WhatsApp Business ainda precisa ser habilitada na Meta.' };
+      const registration = state.whatsappConnection;
+      const confirmed = registration?.status === 'connected' && registration.phoneNumberId === meta.phoneNumberId
+        && registration.wabaId === meta.wabaId && Date.parse(registration.expiresAt) > Date.now();
+      result.integrations = { device: device?.snapshot() ?? { configured: false, status: 'disabled' }, meta: { ...meta, ...(confirmed && {
+        numberOnBusinessApp: true, displayPhoneNumber: registration.displayPhoneNumber,
+      }) } };
+      result.supportReport = { automatic: Boolean((device ? device.connected() : webhook) && state.whatsappLastInboundAt && state.whatsappChannel?.mode === 'active') };
     }
     return result;
   }
@@ -450,6 +467,20 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
       return sendJson(res, 200, { state });
     }
     if (profile.mustChangePassword) throw new HttpError(403, 'Altere a senha inicial para acessar o painel.');
+    if (req.method === 'POST' && pathname === '/api/support/report') {
+      if (profile.role !== 'admin') throw new HttpError(403, 'Somente a administração pode reportar problemas pelo canal do hospital.');
+      if (!(device ? device.connected() : webhook)) throw new HttpError(409, 'O WhatsApp do hospital ainda está desconectado.');
+      throttle(`support:${profile.id}`, 4);
+      const input = await jsonBody(req, 4096);
+      const report = {
+        requestId: id(input.requestId),
+        page: string(input.page, 50, true),
+        description: string(input.description, 600, true),
+      };
+      await store.queueSupportReport(profile.id, report, { sessionId: profile.sessionId });
+      wakeOutbox();
+      return sendJson(res, 202, { status: 'queued' });
+    }
     if (req.method === 'POST' && pathname === '/api/automation/test') {
       if (profile.role !== 'admin') throw new HttpError(403, 'Somente a administração pode testar a classificação.');
       throttle(`classification:${profile.id}`, 10);
@@ -459,6 +490,19 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
       const automation = normalizeAutomation(current.automation);
       const result = await classifier?.classify({ text, topics: automation.topics.filter(topic => topic.active && current.departments.some(department => department.active && department.id === topic.departmentId)), settings: { ...automation.settings, classificationEnabled: true } });
       return sendJson(res, 200, { result: result ?? null });
+    }
+    if (req.method === 'POST' && pathname === '/api/automation/intake-test') {
+      if (profile.role !== 'admin') throw new HttpError(403, 'Somente a administração pode testar a triagem.');
+      throttle(`intake-test:${profile.id}`, 12);
+      const input = await jsonBody(req, 4096);
+      const sample = string(input.text, 800, true);
+      const current = await store.read(profile.id, { sessionId: profile.sessionId });
+      const plan = intakePlan(current);
+      const match = await intakeTest.inspect(sample, plan);
+      const option = plan.options.find(option => option.id === match?.optionId);
+      const department = current.departments.find(item => item.id === option?.departmentId);
+      return sendJson(res, 200, { result: option && department ? { ...match, departmentName: department.name, optionLabel: option.label } : null,
+        aiAvailable: classifier?.capabilities.aiAvailable === true });
     }
     if (req.method === 'POST' && pathname === '/api/automation/draft') {
       if (profile.role !== 'admin') throw new HttpError(403, 'Somente a administração pode preparar mensagens.');
@@ -482,6 +526,21 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
       });
       wakeOutbox();
       return sendJson(res, 200, { result });
+    }
+    if (pathname === '/api/integrations/device' || pathname === '/api/integrations/device/begin') {
+      if (profile.role !== 'admin') throw new HttpError(403, 'Somente a administração pode conectar o canal.');
+      if (!device) throw new HttpError(503, 'O pareamento por QR Code ainda precisa ser ativado no servidor.');
+      if (req.method === 'GET' && pathname === '/api/integrations/device') {
+        throttle(`device-status:${profile.id}`, 120);
+        return sendJson(res, 200, device.snapshot({ includeQr: true }));
+      }
+      if (req.method === 'POST' && pathname === '/api/integrations/device/begin') {
+        throttle(`device-begin:${profile.id}`, 6);
+        await jsonBody(req, 1024);
+        if (ready && !await ready()) throw new HttpError(503, 'Aguarde o servidor da central ficar disponível.');
+        return sendJson(res, 202, device.begin());
+      }
+      throw new HttpError(405, 'Método não permitido.');
     }
     if (req.method === 'POST' && pathname.startsWith('/api/integrations/meta/')) {
       if (profile.role !== 'admin') throw new HttpError(403, 'Somente a administração pode conectar o canal.');
@@ -554,11 +613,12 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
       return res.end(photo.data);
     }
     if (req.method === 'GET' && pathname.startsWith('/api/conversations/')) {
-      const { recipient, ...conversation } = await store.readConversation(profile.id, id(decodeURIComponent(pathname.split('/').at(-1))), { sessionId: profile.sessionId });
+      const { recipient, intakeOptionId, ...conversation } = await store.readConversation(profile.id, id(decodeURIComponent(pathname.split('/').at(-1))), { sessionId: profile.sessionId });
       return sendJson(res, 200, { conversation });
     }
     if (req.method === 'POST' && pathname === '/api/actions') {
       const action = cleanAction(await jsonBody(req));
+      if (action.type === 'reply' && device && !device.connected()) throw new HttpError(409, 'O WhatsApp do hospital está desconectado.');
       let state;
       if (action.type === 'saveUser') {
         if (profile.role !== 'admin') throw new HttpError(403, 'Somente a administração pode gerenciar usuários.');
@@ -623,3 +683,4 @@ export function createHospitalServer({ store, accounts, webhook, appOrigin, stat
   server.once('close', server.stopStreams);
   return server;
 }
+import { createIntakeRouter, intakePlan } from './intake-routing.mjs';

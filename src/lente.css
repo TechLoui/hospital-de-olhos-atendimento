@@ -422,7 +422,6 @@ dialog { border-radius: 11px; }
 .dialog-head h2 { font: 690 1.5rem/1.18 var(--display); letter-spacing: -.035em; }
 .notification-row.notice-unread { background: var(--surface-soft); }
 .notification-row.notice-unread:hover { background: var(--surface-hover); }
-.auth-profile-actor { border: 1px solid var(--border); background: var(--surface-soft); border-radius: 13px; padding: 12px; }
 
 @media (max-width: 1120px) {
   .lente-shell { grid-template-columns: 208px minmax(0, 1fr); }

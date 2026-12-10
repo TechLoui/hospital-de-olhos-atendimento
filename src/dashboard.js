@@ -1,6 +1,6 @@
 import { can, currentUser, getMetrics, getVisibleConversations } from './operations.js';
 import { esc, fmtDate, fmtTime, icon, icon3d } from './ui.js';
-import { renderSectionArt } from './page-identity.js';
+import { departmentMark, visualMark } from './page-identity.js';
 
 const number = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
 const localDay = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeZone: 'America/Sao_Paulo' });
@@ -41,9 +41,9 @@ function renderShift(metrics, conversations, now) {
       <h2 id="shift-title">Atendimento agora</h2>
     </div>
     <dl class="shift-counts">
-      <div data-metric="active"><dt>Em atendimento</dt><dd>${number.format(metrics.active)}</dd></div>
-      <div data-metric="queued"><dt>Na fila</dt><dd>${number.format(metrics.queued)}</dd></div>
-      <div><dt>Maior espera na fila</dt><dd>${esc(waitingTime(conversations, now))}</dd></div>
+      <div data-metric="active"><dt>${visualMark('headset', 'blue', 17)} Em atendimento</dt><dd>${number.format(metrics.active)}</dd></div>
+      <div data-metric="queued"><dt>${visualMark('inbox-tray', 'sand', 17)} Na fila</dt><dd>${number.format(metrics.queued)}</dd></div>
+      <div><dt>${visualMark('clock', 'violet', 17)} Maior espera na fila</dt><dd>${esc(waitingTime(conversations, now))}</dd></div>
     </dl>
     <button type="button" class="dashboard-link" data-page="inbox" data-inbox-tab="queued">Abrir fila ${icon('arrow', 15)}</button>
   </section>`;
@@ -54,42 +54,51 @@ function dayLabel(iso) {
   return `${date}/${month}`;
 }
 
-function renderTrend({ daily, received, closed }) {
+function renderTrend({ daily, received, closed }, selectedDay) {
   if (!received && !closed) {
     return `<p class="dashboard-empty">Sem entradas ou encerramentos neste período.</p>`;
   }
-  const plot = { left: 34, top: 11, right: 624, bottom: 123 };
+  const plot = { left: 34, top: 14, right: 624, bottom: 174 };
   const peak = Math.max(1, ...daily.flatMap((item) => [item.received, item.closed]));
   const step = Math.ceil(peak / 4);
   const x = (index) => plot.left + index * (plot.right - plot.left) / Math.max(1, daily.length - 1);
   const y = (value) => plot.bottom - value * (plot.bottom - plot.top) / (4 * step);
   const ticks = new Set(Array.from({ length: 7 }, (_, index) => Math.round(index * (daily.length - 1) / 6)));
   const series = [['received', 'recebidos'], ['closed', 'encerrados']];
+  const area = daily.map((item, index) => `L ${x(index)} ${y(item.received)}`).join(' ');
+  const today = daily.find(item => item.date === selectedDay) ?? daily.at(-1);
   return `<figure class="dashboard-trend">
     <figcaption class="dashboard-trend-key">
       <span><i></i>Recebidos</span><span><i></i>Encerrados</span>
     </figcaption>
-    <svg viewBox="0 0 650 148" role="img" aria-labelledby="volume-title volume-description">
+    <svg viewBox="0 0 650 201" role="img" aria-labelledby="volume-title volume-description">
       <title id="volume-title">Atendimentos recebidos e encerrados por dia</title>
       <desc id="volume-description">${number.format(received)} recebidos e ${number.format(closed)} encerrados no período.</desc>
+      <defs><linearGradient id="received-fill" x2="0" y2="1">
+        <stop stop-color="var(--dashboard-blue)" stop-opacity=".24"/><stop offset="1" stop-color="var(--dashboard-blue)" stop-opacity=".02"/>
+      </linearGradient></defs>
       ${Array.from({ length: 5 }, (_, index) => {
         const value = step * index;
         const row = y(value);
         return `<line class="dashboard-grid-line" x1="${plot.left}" x2="${plot.right}" y1="${row}" y2="${row}"/>
           <text class="dashboard-axis" x="24" y="${row + 4}" text-anchor="end">${number.format(value)}</text>`;
       }).join('')}
+      <path d="M ${plot.left} ${plot.bottom} ${area} L ${plot.right} ${plot.bottom} Z" fill="url(#received-fill)"/>
       ${series.map(([key, label]) => `<g class="dashboard-series dashboard-series-${key}">
         <polyline points="${daily.map((item, index) => `${x(index)},${y(item[key])}`).join(' ')}"/>
         ${daily.map((item, index) => `<circle cx="${x(index)}" cy="${y(item[key])}" r="${ticks.has(index) ? 2.8 : 1.6}">
           <title>${dayLabel(item.date)} · ${number.format(item[key])} ${label}</title>
         </circle>`).join('')}
       </g>`).join('')}
-      ${[...ticks].map((index) => `<text class="dashboard-axis" x="${x(index)}" y="143" text-anchor="middle">${dayLabel(daily[index].date)}</text>`).join('')}
+      ${[...ticks].map((index) => `<text class="dashboard-axis" x="${x(index)}" y="195" text-anchor="middle">${dayLabel(daily[index].date)}</text>`).join('')}
     </svg>
+    <div class="dashboard-day-details"><label>Dia <select data-action="dashboard-day" aria-label="Dia do gráfico">
+      ${daily.map(item => `<option value="${item.date}" data-received="${item.received}" data-closed="${item.closed}"${item === today ? ' selected' : ''}>${dayLabel(item.date)}</option>`).join('')}
+    </select></label><output aria-live="polite" data-dashboard-day-output>${today.received} recebidos · ${today.closed} encerrados</output></div>
   </figure>`;
 }
 
-function renderLedger(metrics, days) {
+function renderLedger(metrics, days, selectedDay) {
   const firstResponse = metrics.avgFirstResponseMinutes === null ? '—' : `${number.format(metrics.avgFirstResponseMinutes)} min`;
   const withinTarget = metrics.slaPercent === null ? '—' : `${number.format(metrics.slaPercent)}%`;
   return `<section class="dashboard-section dashboard-ledger" aria-labelledby="ledger-title">
@@ -98,12 +107,12 @@ function renderLedger(metrics, days) {
       ${periodControl(days)}
     </header>
     <dl class="ledger-values">
-      <div data-metric="received"><dt>Recebidos</dt><dd>${number.format(metrics.received)}</dd></div>
-      <div data-metric="closed"><dt>Encerrados</dt><dd>${number.format(metrics.closed)}</dd></div>
-      <div><dt>1ª resposta média</dt><dd>${firstResponse}</dd></div>
-      <div><dt>Dentro da meta</dt><dd>${withinTarget}</dd></div>
+      <div data-metric="received"><dt>${visualMark('inbox-received', 'blue', 17)} Recebidos</dt><dd>${number.format(metrics.received)}</dd></div>
+      <div data-metric="closed"><dt>${visualMark('check-circle', 'jade', 17)} Encerrados</dt><dd>${number.format(metrics.closed)}</dd></div>
+      <div><dt>${visualMark('timer', 'violet', 17)} 1ª resposta média</dt><dd>${firstResponse}</dd></div>
+      <div><dt>${visualMark('activity', 'sand', 17)} Dentro da meta</dt><dd>${withinTarget}</dd></div>
     </dl>
-    ${renderTrend(metrics)}
+    ${renderTrend(metrics, selectedDay)}
   </section>`;
 }
 
@@ -117,7 +126,7 @@ function renderQueues(departments) {
       <thead><tr><th scope="col">Departamento</th><th scope="col">Em atendimento</th><th scope="col">Na fila</th></tr></thead>
       <tbody>
         ${queues.map(({ name, active, queued }) => `<tr>
-          <th scope="row">${esc(name)}</th>
+          <th scope="row"><span class="queue-department">${departmentMark({ name }, 16)}<span>${esc(name)}${active || queued ? `<span class="queue-meter" aria-hidden="true"><i style="width:${100 * queued / (active + queued)}%"></i></span>` : ''}</span></span></th>
           <td>${number.format(active)}</td><td class="${queued ? 'queue-waiting' : ''}">${number.format(queued)}</td>
         </tr>`).join('')}
       </tbody>
@@ -155,24 +164,24 @@ function renderRecent(state, conversations, today) {
   </section>`;
 }
 
-export function renderDashboard(state, days = 7) {
+export function renderDashboard(state, days = 7, selectedDay = '') {
   const period = periods.includes(Number(days)) ? Number(days) : 7;
   const metrics = getMetrics(state, period);
   const conversations = getVisibleConversations(state);
   const now = Date.now();
   const today = localDay.format(now);
-  const simulation = state.mode !== 'production' && can(state, 'simulate');
   return `<div class="dashboard lente-dashboard">
-    <header class="page-head dashboard-head">
-      <div class="section-heading">${renderSectionArt('dashboard')}<div><p class="dashboard-hello">${esc(currentUser(state)?.name?.split(' ')[0] ?? 'Olá')}, acompanhe sua central</p><h1>Visão geral</h1><time datetime="${today}">${headingDate.format(now)}</time></div></div>
+    <header class="page-head dashboard-head optics-banner">
+      <h1 class="sr-only">Visão geral</h1>
+      <div class="section-heading"><div><time datetime="${today}">${headingDate.format(now)}</time><p class="dashboard-hello">Olá, ${esc(currentUser(state)?.name?.split(' ')[0] ?? 'equipe')}.</p></div></div>
       <div class="page-actions">
-        ${simulation ? `<button type="button" class="btn btn-secondary" data-action="modal" data-modal="simulate">${icon('plus', 15)} Simular atendimento</button>` : ''}
+        ${can(state, 'viewReports') ? `<button type="button" class="btn btn-secondary" data-action="export-operations">${icon('download',16)} Exportar CSV</button>` : ''}
         <button type="button" class="btn btn-primary" data-page="inbox">${icon('inbox', 16)} Abrir caixa de entrada</button>
       </div>
     </header>
-    ${can(state, 'manageSettings') ? `<nav class="dashboard-quicklinks" aria-label="Acessos rápidos"><button type="button" data-page="team">${icon3d('users', 34)} Gerenciar equipe</button><button type="button" data-page="flow">${icon3d('flow', 34)} Ajustar pré-atendimento</button><button type="button" data-page="automation">${icon3d('flow', 34, 'sparkles')} Assuntos e automação</button></nav>` : ''}
     ${renderShift(metrics, conversations, now)}
-    <div class="dashboard-workload">${renderLedger(metrics, period)}${renderQueues(metrics.departments)}</div>
+    <div class="dashboard-workload">${renderLedger(metrics, period, selectedDay)}${renderQueues(metrics.departments)}</div>
     ${renderRecent(state, conversations, today)}
+    ${can(state, 'manageSettings') ? `<nav class="dashboard-quicklinks" aria-label="Acessos rápidos"><button type="button" data-page="team">${icon3d('users', 34)} Gerenciar equipe</button><button type="button" data-page="flow">${icon3d('flow', 34)} Ajustar pré-atendimento</button><button type="button" data-page="automation">${icon3d('flow', 34, 'sparkles')} Assuntos e automação</button></nav>` : ''}
   </div>`;
 }
