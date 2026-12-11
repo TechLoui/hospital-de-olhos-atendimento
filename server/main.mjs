@@ -98,6 +98,13 @@ export function start(env = process.env) {
   const local = ['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname);
   if ((!local || env.RAILWAY_ENVIRONMENT) && origin.protocol !== 'https:') throw new Error('Defina APP_ORIGIN com a URL HTTPS do serviço.');
   if (origin.origin !== appOrigin || origin.username || origin.password) throw new Error('APP_ORIGIN deve conter somente esquema, host e porta.');
+  const panelOrigin = env.PANEL_ORIGIN || undefined;
+  if (panelOrigin) {
+    const panel = new URL(panelOrigin);
+    if (panel.protocol !== 'https:' || panel.origin !== panelOrigin || panelOrigin === appOrigin) {
+      throw new Error('Defina PANEL_ORIGIN com a origem HTTPS da Hostinger, sem barra final.');
+    }
+  }
 
   const transport = env.WHATSAPP_TRANSPORT || 'meta';
   if (!['meta', 'device'].includes(transport)) throw new Error('WHATSAPP_TRANSPORT deve ser meta ou device.');
@@ -157,6 +164,7 @@ export function start(env = process.env) {
     webhook,
     device,
     appOrigin,
+    panelOrigin,
     staticDirectory: fileURLToPath(new URL('../dist/', import.meta.url)),
     ready,
     wakeOutbox: () => outbox?.wake(),

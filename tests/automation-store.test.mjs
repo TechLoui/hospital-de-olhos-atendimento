@@ -91,10 +91,13 @@ test('automation settings, topic, consent and scoped human review persist atomic
   await assert.rejects(store.act(admin.id, { type: 'saveLeadConsent', id: 'missing', allowed: true, source: 'Teste' }), error => [403, 404].includes(error.status));
 });
 
-test('manual server classification respects enabled state, latest patient text and visibility; disabled external AI makes no request', async () => {
+test('manual lead classification respects visibility and uses local rules even with DeepSeek configured', async () => {
   const { db, store, topicId } = await setup();
   let calls = 0;
-  const classifier = createClassifier({ env: {}, fetchImpl: async () => { calls++; throw new Error('No external call permitted.'); } });
+  const classifier = createClassifier({
+    env: { DEEPSEEK_API_KEY: 'test-key', DEEPSEEK_MODEL: 'deepseek-flash', AUTOMATION_EXTERNAL_AI_ALLOWED: 'true' },
+    fetchImpl: async () => { calls++; throw new Error('No external call permitted.'); },
+  });
   const before = (await db.doc(root).get()).data().revision;
   await store.classifyLead(admin.id, 'lead', { classifier });
   assert.equal((await db.doc(root).get()).data().revision, before);
@@ -111,8 +114,10 @@ test('manual server classification respects enabled state, latest patient text a
   });
   await assert.rejects(store.classifyLead('supervisor', 'lead', { classifier }), error => error.status === 404);
   await store.act(admin.id, { type: 'saveAutomationSettings', settings: { provider: 'deepseek', externalAiEnabled: true } });
-  const unavailable = await store.classifyLead(admin.id, 'lead', { classifier });
-  assert.equal(unavailable.leads[0].classification.status, 'unclassified');
+  const local = await store.classifyLead(admin.id, 'lead', { classifier });
+  assert.equal(local.leads[0].topicId, topicId);
+  assert.equal(local.leads[0].classification.source, 'rules');
+  assert.equal(local.leads[0].classification.status, 'pending_review');
   assert.equal(calls, 0);
 });
 

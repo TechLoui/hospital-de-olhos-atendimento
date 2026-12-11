@@ -16,6 +16,10 @@ const contentTypes = {
   '.webp': 'image/webp',
   '.woff2': 'font/woff2',
 };
+const legalAssets = new Set([
+  '/legal/privacidade.html', '/legal/exclusao.html', '/legal/legal.css',
+  '/favicon.svg', '/brand/mark-3d.svg', '/brand/fonts/inter-latin.woff2',
+]);
 const idPattern = /^[a-zA-Z0-9_-]{1,128}$/;
 const sensitiveMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const badInput = () => new HttpError(400, 'Confira os dados enviados.');
@@ -277,7 +281,7 @@ function loginThrottle() {
   };
 }
 
-export function createHospitalServer({ store, accounts, webhook, device, appOrigin, staticDirectory, ready, wakeOutbox = () => {}, mediaClient, classifier, automationCapabilities = {}, metaConnection, campaigns }) {
+export function createHospitalServer({ store, accounts, webhook, device, appOrigin, panelOrigin, staticDirectory, ready, wakeOutbox = () => {}, mediaClient, classifier, automationCapabilities = {}, metaConnection, campaigns }) {
   const intakeTest = createIntakeRouter(classifier);
   const origin = new URL(appOrigin);
   const secure = origin.protocol === 'https:';
@@ -387,6 +391,11 @@ export function createHospitalServer({ store, accounts, webhook, device, appOrig
     const aliases = { '/privacidade': '/legal/privacidade.html', '/exclusao': '/legal/exclusao.html' };
     const pathname = decodeURIComponent(url.pathname);
     const decoded = Object.hasOwn(aliases, pathname) ? aliases[pathname] : pathname;
+    if (panelOrigin && (decoded === '/' || decoded === '/index.html')) {
+      res.writeHead(302, { Location: `${panelOrigin}/`, 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+    if (panelOrigin && !legalAssets.has(decoded)) throw new HttpError(404, 'Página não encontrada.');
     if (decoded.split('/').some(part => part === '.' || part === '..')
       || (!['/', '/favicon.svg'].includes(decoded) && !/^\/(src|brand|legal)\/[a-zA-Z0-9_./-]+$/.test(decoded))) {
       throw new HttpError(404, 'Página não encontrada.');

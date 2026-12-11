@@ -223,3 +223,27 @@ test('public legal aliases serve only allowed static files and reject encoded tr
     assert.ok(!(await response.text()).includes('PRIVATE_TEST_SENTINEL'));
   }
 });
+
+test('a separate public panel disables backend UI while preserving API, webhooks and legal pages', async context => {
+  const panelOrigin = 'https://painel.example.test';
+  const origin = await launch(context, {
+    panelOrigin, staticDirectory: join(process.cwd(), 'public'), ready: async () => true,
+    webhook(req, res) { res.writeHead(200).end('webhook'); },
+  });
+  for (const path of ['/', '/index.html?next=https://untrusted.example.test']) {
+    const redirect = await fetch(origin + path, { redirect: 'manual' });
+    assert.equal(redirect.status, 302);
+    assert.equal(redirect.headers.get('location'), panelOrigin + '/');
+    assert.equal(await redirect.text(), '');
+  }
+  for (const path of ['/src/app.js', '/brand/icons-3d-v2.png']) {
+    const response = await fetch(origin + path);
+    assert.equal(response.status, 404);
+    await response.body.cancel();
+  }
+  for (const path of ['/privacidade', '/exclusao', '/legal/legal.css', '/brand/mark-3d.svg', '/brand/fonts/inter-latin.woff2', '/favicon.svg', '/healthz', '/api/config', '/webhooks/whatsapp']) {
+    const response = await fetch(origin + path);
+    assert.equal(response.status, 200, path);
+    await response.body.cancel();
+  }
+});

@@ -2,6 +2,8 @@
 
 O painel e seus arquivos visuais ficam na Hostinger. O servidor continua no Railway, com Firebase, autenticação, fila, distribuição, WhatsApp e IA. O Railway continua consumindo recursos enquanto executa essas funções.
 
+O endereço de entrada da equipe é [atendimentohospitaldeolhos.com.br](https://atendimentohospitaldeolhos.com.br/). No Railway, `PANEL_ORIGIN=https://atendimentohospitaldeolhos.com.br` direciona antigas visitas ao painel para esse domínio. `APP_ORIGIN` continua com a origem de API esperada pelo proxy PHP. As URLs de privacidade e exclusão cadastradas na Meta continuam disponíveis.
+
 ## Subir os arquivos
 
 1. No site **atendimentohospitaldeolhos.com.br**, use a hospedagem **PHP/HTML**, com PHP 8.2 ou superior e extensão cURL habilitada. Este pacote não usa o instalador de aplicação Node.js.
