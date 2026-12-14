@@ -110,6 +110,7 @@ function userFacingState(state, whatsappConfigured) {
     notificationsReadAt: actor.notificationsReadAt ?? null,
     users,
     departments: departmentScope,
+    ...(can(state, 'operate') && { transferDepartments: state.departments.filter(d => d.active).map(({ id, name }) => ({ id, name })) }),
     categories: state.categories,
     conversations,
     leads: getVisibleLeads(state),

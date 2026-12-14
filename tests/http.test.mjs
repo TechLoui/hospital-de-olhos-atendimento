@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { createHospitalServer } from '../server/http.mjs';
-import { initialState } from '../src/operations.js';
+import { applyAction, initialState } from '../src/operations.js';
+import { renderOperationModal, renderTransferOutcome } from '../src/inbox.js';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
@@ -25,6 +26,50 @@ test('HTTP transfer preserves bounded internal context and rejects invalid notes
   assert.equal((await request('x'.repeat(1001))).status, 400);
   assert.equal((await request({ forged: 'payload' })).status, 400);
   assert.equal(actions.length, 1);
+});
+
+test('reception can forward its own conversation to a secretary without seeing the secretary queue', async context => {
+  const reception = 'beatriz';
+  const secretary = 'secretaria-medica';
+  const archived = 'secretaria-desativada';
+  let state = { ...initialState(), revision: 1 };
+  state.users.find(user => user.id === reception).departmentIds = ['recepcao'];
+  state.users.push({ id: 'secretaria', name: 'Secretária', role: 'agent', departmentIds: [secretary], active: true, status: 'offline' });
+  state.departments.push(
+    { id: secretary, name: 'Secretaria médica', active: true, description: 'Detalhe interno do setor' },
+    { id: archived, name: 'Secretaria antiga', active: false },
+  );
+  state.conversations.push({ ...state.conversations.find(item => item.id === 'fila-4'), id: 'fila-secretaria', departmentId: secretary });
+  const origin = await launch(context, {
+    accounts: { async verify(cookie) { return state.users.find(user => user.id === cookie); } },
+    store: {
+      subscribe: () => () => {},
+      async read(uid) { return { ...state, currentUserId: uid }; },
+      async act(uid, action) {
+        state = applyAction({ ...state, currentUserId: uid }, action);
+        return state;
+      },
+    },
+  });
+  const read = async uid => (await (await fetch(origin + '/api/state', { headers: { Cookie: `ho_local_session=${uid}` } })).json()).state;
+  const before = await read(reception);
+  assert.deepEqual(before.departments.map(d => d.id), ['recepcao']);
+  assert.equal(before.conversations.some(item => item.id === 'fila-secretaria'), false);
+  assert.deepEqual(before.transferDepartments.find(d => d.id === secretary), { id: secretary, name: 'Secretaria médica' });
+  assert.equal(before.transferDepartments.some(d => d.id === archived), false);
+  assert.match(renderOperationModal('transfer', before, 'ativo-4'), /<option value="secretaria-medica">Secretaria médica<\/option>/);
+  assert.match(renderTransferOutcome(before, secretary), /Encaminhar para Secretaria médica/);
+
+  const transfer = await fetch(origin + '/api/actions', {
+    method: 'POST', headers: { Origin: 'http://127.0.0.1', Cookie: `ho_local_session=${reception}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'transfer', id: 'ativo-4', departmentId: secretary, notes: 'Confirmar o retorno.' }),
+  });
+  assert.equal(transfer.status, 200);
+  assert.equal((await transfer.json()).state.conversations.some(item => item.id === 'ativo-4'), false);
+  const moved = (await read('secretaria')).conversations.find(item => item.id === 'ativo-4');
+  assert.equal(moved.departmentId, secretary);
+  assert.equal(moved.status, 'queued');
+  assert.ok(moved.messages.some(item => item.text === 'Contexto da transferência: Confirmar o retorno.'));
 });
 
 test('HTTP lead routing forwards the expected destination and rejects missing concurrency checks', async context => {

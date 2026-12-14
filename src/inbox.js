@@ -320,8 +320,12 @@ export function renderClosureOutcome(state, categoryId) {
   return `<div class="process-outcome"><span class="process-outcome-icon">${icon(department ? 'funnel' : 'check-circle', 21)}</span><div><strong>${department ? `Destino inicial do lead: ${esc(department.name)}` : 'Encerramento sem gerar lead'}</strong><p>${department ? 'Um novo lead será registrado para acompanhamento pela equipe deste departamento.' : 'O motivo ficará no histórico e nos relatórios deste atendimento.'}</p>${department && automaticRouting ? '<p>A automação de assuntos está ativa e pode ajustar o destino do lead.</p>' : ''}<small>A vaga liberada volta à distribuição automática da fila.</small></div></div>`;
 }
 
+function transferDestinations(state) {
+  return state.transferDepartments ?? state.departments.filter(item => item.active);
+}
+
 export function renderTransferOutcome(state, departmentId) {
-  const department = state.departments.find(item => item.id === departmentId && item.active);
+  const department = transferDestinations(state).find(item => item.id === departmentId);
   if (!department) return '<p class="process-outcome-hint">Escolha o departamento na etapa anterior.</p>';
   return `<div class="process-outcome"><span class="process-outcome-icon">${icon('transfer', 21)}</span><div><strong>Encaminhar para ${esc(department.name)}</strong><p>A distribuição automática tentará atribuir a conversa à equipe disponível. Se não houver capacidade, o atendimento aguardará na fila do destino.</p><small>O histórico e o contexto da transferência acompanham a conversa.</small></div></div>`;
 }
@@ -345,7 +349,7 @@ export function renderOperationModal(name,state,id) {
   }
   if (name === 'transfer') return title('Transferir atendimento', `Encaminhe a conversa com ${esc(c.name)} e deixe o contexto para a próxima equipe.`) +
     wizardForm('transfer', [
-      ['Departamento de destino', `<label class="field"><span>Encaminhar para</span><select name="departmentId" required>${selectOptions([['','Selecione um departamento'],...state.departments.filter(d => d.active && d.id !== c.departmentId).map(d => [d.id,d.name])],'')}</select></label>`],
+      ['Departamento de destino', `<label class="field"><span>Encaminhar para</span><select name="departmentId" required>${selectOptions([['','Selecione um departamento'],...transferDestinations(state).filter(d => d.id !== c.departmentId).map(d => [d.id,d.name])],'')}</select></label>`],
       ['Contexto e confirmação', `<div data-transfer-outcome>${renderTransferOutcome(state)}</div><label class="field"><span>Contexto para a próxima equipe (opcional)</span><textarea name="notes" rows="3" maxlength="1000" placeholder="O que foi tratado e qual é a próxima ação esperada."></textarea><small>Este registro fica no histórico interno; não é enviado ao contato.</small></label>`],
     ], 'Confirmar transferência', { id: c.id });
   return '';
