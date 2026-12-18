@@ -11,11 +11,11 @@ import { intakePlan } from './intake-routing.mjs';
 const DAY = 86_400_000;
 const MAX_PHOTO_BYTES = 512 * 1024;
 const SYSTEM = 'system';
-const openActions = new Set(['receive', 'claim', 'close', 'transfer', 'setPresence', 'saveUser', 'saveDepartment', 'saveSettings']);
-const teamActions = new Set(['receive', 'close', 'transfer', 'setPresence', 'saveUser', 'saveDepartment', 'saveSettings']);
-const conversationActions = new Set(['claim', 'reply', 'close', 'transfer']);
+const openActions = new Set(['receive', 'claim', 'takeOver', 'close', 'transfer', 'setPresence', 'saveUser', 'saveDepartment', 'saveSettings']);
+const teamActions = new Set(['receive', 'takeOver', 'close', 'transfer', 'setPresence', 'saveUser', 'saveDepartment', 'saveSettings']);
+const conversationActions = new Set(['claim', 'takeOver', 'reply', 'close', 'transfer']);
 const actionPermissions = {
-  claim: 'operate', reply: 'operate', close: 'operate', transfer: 'operate', setPresence: 'operate',
+  claim: 'operate', takeOver: 'takeOver', reply: 'operate', close: 'operate', transfer: 'operate', setPresence: 'operate',
   saveUser: 'manageUsers', saveDepartment: 'manageDepartments', saveCategory: 'manageCategories',
   saveFlow: 'manageFlow', saveSettings: 'manageSettings', updateLead: 'viewLeads', reassignLead: 'viewLeads',
 };

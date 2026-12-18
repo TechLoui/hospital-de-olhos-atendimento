@@ -1,4 +1,4 @@
-import { can, currentUser, getVisibleConversations, getVisibleLeads } from './operations.js';
+import { can, currentUser, getVisibleConversations, getVisibleLeads, isObservedEntry } from './operations.js';
 
 export function newInboundConversations(previous, next) {
   const before = new Map(getVisibleConversations(previous).map(item => [item.id, item]));
@@ -63,7 +63,10 @@ export function collectNotifications(state) {
   const lastRead = state.notificationsReadAt ?? state.notificationReads?.[actor.id];
   const notices = [];
   for (const item of getVisibleConversations(state)) {
-    if (actor.role !== 'agent' && item.status === 'queued') notices.push({ item, at: item.queuedAt ?? item.createdAt, description: 'Novo contato na fila' });
+    if (actor.role !== 'agent' && item.status === 'queued') {
+      const description = isObservedEntry(state, item) ? 'Entrada em observação' : 'Novo contato na fila';
+      notices.push({ item, at: item.queuedAt ?? item.createdAt, description });
+    }
     if (isAssignedTo(item, actor.id) && item.assignedAt) notices.push(assignmentNotice(item));
     const latest = item.messages?.at(-1);
     if (item.status === 'active' && latest?.from === 'patient') {

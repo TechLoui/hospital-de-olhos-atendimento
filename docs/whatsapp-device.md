@@ -6,6 +6,8 @@ Na aba **WhatsApp Business**, o administrador clica em **Gerar QR Code**. No cel
 
 Configure estas variáveis privadas no processo Node. No Railway, monte um volume privado persistente e use uma réplica do serviço para a sessão. A pasta deve ficar fora do código, do `public_html` e do pacote da Hostinger.
 
+Em uma central que já recebe pela Meta, mantenha `WHATSAPP_TRANSPORT=meta` e habilite temporariamente `WHATSAPP_DEVICE_PAIRING_ENABLED=true` com o número e a pasta abaixo. O administrador pode parear e conferir o aparelho, enquanto a Meta continua sendo a origem das entradas. Depois do vínculo, selecione o transporte `device` e valide em observação antes de liberar envios.
+
 ```dotenv
 WHATSAPP_TRANSPORT=device
 WHATSAPP_DEVICE_PHONE=<DDI+DDD+número, apenas dígitos>

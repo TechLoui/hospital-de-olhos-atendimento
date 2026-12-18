@@ -1,5 +1,5 @@
 
-import { currentUser, getVisibleConversations, can } from './operations.js';
+import { currentUser, getVisibleConversations, can, isObservedEntry } from './operations.js';
 import { icon, icon3d, esc, avatar, selectOptions, fmtDate, fmtTime, wizardForm } from './ui.js';
 import { departmentMark, sectionMark, visualMark } from './page-identity.js';
 import { renderQuickReplyPicker } from './quick-reply-views.js';
@@ -55,9 +55,9 @@ function entryTime(value, today) {
   return Number.isNaN(time.valueOf()) ? '—' : dayKey.format(time) === today ? fmtTime(value) : compactDate.format(time);
 }
 
-function listItem(conversation, selected, department, tab, today, personalKind) {
+function listItem(state, conversation, selected, department, tab, today, personalKind) {
   const at = tab === 'queued' ? conversation.queuedAt ?? conversation.createdAt : latestAt(conversation);
-  const status = statuses[conversation.status] ?? '';
+  const status = isObservedEntry(state, conversation) ? 'Em observação' : statuses[conversation.status] ?? '';
   const message = latestMessage(conversation);
   const attention = message?.from === 'agent' && deliveryGuidance(message.deliveryStatus);
   const personalLabel = personalKind === 'assignment' ? 'Para você' : 'Nova mensagem';
@@ -86,6 +86,7 @@ function listItem(conversation, selected, department, tab, today, personalKind) 
 function inboxList({ actor, state, view, matches, scoped, tab, selected, departmentById, today, unread, personal }) {
   const counts = { all: scoped.length, queued: 0, active: 0, closed: 0 };
   for (const item of scoped) if (Object.hasOwn(statuses, item.status)) counts[item.status]++;
+  const observing = state.whatsapp?.mode === 'observe';
   const departments = state.departments.filter((department) =>
     actor?.role === 'admin' || actor?.departmentIds.includes(department.id));
   const allDepartments = { id: '', name: 'Todos os departamentos' };
@@ -96,7 +97,7 @@ function inboxList({ actor, state, view, matches, scoped, tab, selected, departm
   const departmentControl = `data-action="inbox-filters" aria-haspopup="listbox" aria-controls="inbox-department-options" aria-expanded="${Boolean(view.inboxFilters)}" aria-label="${esc(departmentLabel)}"`;
   const filtersActive = Boolean(view.query?.trim() || view.department);
   const emptyMessage = filtersActive ? 'Altere a busca ou o departamento para ver mais conversas.' :
-    tab === 'queued' ? 'As conversas que aguardam atribuição aparecem aqui.' : 'As conversas disponíveis para o seu perfil aparecem aqui.';
+    tab === 'queued' && !observing ? 'As conversas que aguardam atribuição aparecem aqui.' : 'As conversas disponíveis para o seu perfil aparecem aqui.';
   return `<aside class="inbox-list" aria-labelledby="inbox-conversations-title">
     <div class="inbox-list-head">
       <button type="button" class="icon-button inbox-menu-trigger" data-action="menu" aria-controls="sidebar" aria-expanded="false" aria-label="Abrir menu">${icon('menu', 22)}</button>
@@ -113,10 +114,13 @@ function inboxList({ actor, state, view, matches, scoped, tab, selected, departm
       <button type="button" class="inbox-filter-toggle icon-button${activeDepartment.id ? ' has-filter' : ''}" ${departmentControl}>${activeDepartment.id ? departmentIcon(activeDepartment) + '<i aria-hidden="true"></i>' : icon('sliders', 20)}</button>
       </div>
       <div class="inbox-tabs" role="group" aria-label="Status da conversa">
-        ${tabs.map(([key, label]) => `<button type="button" class="${tab === key ? 'is-active' : ''}" data-action="inbox-tab"
-          data-id="${key}" aria-pressed="${tab === key}" aria-label="${label}, ${conversationCount(counts[key])}">
-          ${label}${key === 'queued' && counts[key] ? `<span class="inbox-tab-count" aria-hidden="true">${count.format(counts[key])}</span>` : ''}
-        </button>`).join('')}
+        ${tabs.map(([key, label]) => {
+          const title = key === 'queued' && observing ? 'Entradas' : label;
+          return `<button type="button" class="${tab === key ? 'is-active' : ''}" data-action="inbox-tab"
+            data-id="${key}" aria-pressed="${tab === key}" aria-label="${title}, ${conversationCount(counts[key])}">
+            ${title}${key === 'queued' && counts[key] ? `<span class="inbox-tab-count" aria-hidden="true">${count.format(counts[key])}</span>` : ''}
+          </button>`;
+        }).join('')}
       </div>
       <button type="button" class="inbox-dept-filter" ${departmentControl} title="${esc(activeDepartment.name)}">
         ${departmentIcon(activeDepartment)}<span class="inbox-department-name">${esc(activeDepartment.name)}</span>${icon('chevron-down', 16)}
@@ -136,8 +140,8 @@ function inboxList({ actor, state, view, matches, scoped, tab, selected, departm
       ${visualMark('bell', 'jade', 17)}<span><strong>Para você</strong><small>${personal.size === 1 ? '1 conversa com novidades' : `${count.format(personal.size)} conversas com novidades`}</small></span>
       ${icon('chevron', 16)}
     </button>` : ''}
-    ${matches.length ? `<ul class="conversation-list" aria-label="${tab === 'queued' ? 'Fila em ordem de chegada' : 'Conversas neste filtro'}">
-      ${matches.map((conversation) => listItem(conversation, selected, departmentById.get(conversation.departmentId), tab, today, personal.get(conversation.id)?.kind)).join('')}
+    ${matches.length ? `<ul class="conversation-list" aria-label="${tab === 'queued' ? 'Conversas em ordem de chegada' : 'Conversas neste filtro'}">
+      ${matches.map((conversation) => listItem(state, conversation, selected, departmentById.get(conversation.departmentId), tab, today, personal.get(conversation.id)?.kind)).join('')}
     </ul>` : `<div class="conversation-list inbox-no-results" role="status">
       <span>${icon(filtersActive ? 'search-off' : 'inbox', 22)}</span>
       <strong>${filtersActive ? 'Nenhum resultado' : 'Nenhuma conversa neste filtro'}</strong><p>${emptyMessage}</p>
@@ -221,11 +225,12 @@ function replyNotice({ conversation, canOperate, whatsapp, atCapacity, mayClaim 
 
 function inboxConversation({ state, actor, selected, visible, departmentById, today, yesterday }) {
   const canOperate = can(state, 'operate') && selected.status === 'active' && (actor.role !== 'agent' || selected.agentId === actor.id);
+  const mayTakeOver = can(state, 'takeOver') && selected.status === 'active' && selected.agentId !== actor.id;
   const eligible = selected.status === 'queued' && actor.role !== 'admin' && actor.status === 'available'
     && actor.departmentIds.includes(selected.departmentId);
   const capacity = state.settings.routing === 'fifo' ? 1 : Math.min(actor.capacity ?? state.settings.capacity, state.settings.capacity);
   const atCapacity = eligible && visible.filter((item) => item.status === 'active' && item.agentId === actor.id).length >= capacity;
-  const mayClaim = eligible && !atCapacity;
+  const mayClaim = (eligible && !atCapacity) || (selected.status === 'queued' && actor.role === 'admin');
   const whatsapp = selected.channel === 'whatsapp';
   const observe = whatsapp && state.whatsapp?.mode === 'observe';
   const ownerBlocked = whatsapp && selected.threadOwned === false;
@@ -252,14 +257,16 @@ function inboxConversation({ state, actor, selected, visible, departmentById, to
         <button type="button" class="btn btn-secondary" data-action="modal" data-modal="close"
           aria-label="Encerrar atendimento" title="Encerrar atendimento" data-id="${esc(selected.id)}">${icon('check', 17)}<span>Encerrar</span></button>` : ''}
         ${mayClaim ? `<button type="button" class="btn btn-primary" data-action="claim" data-id="${esc(selected.id)}">${icon('user-round-check', 17)} Assumir</button>` : ''}
+        ${mayTakeOver ? `<button type="button" class="btn btn-secondary" data-action="modal" data-modal="take-over" data-id="${esc(selected.id)}" aria-label="Assumir atendimento" title="Assumir atendimento">${icon('user-round-check', 17)}<span>Assumir</span></button>` : ''}
       </div>
       <details class="conversation-overflow"><summary class="icon-button" aria-label="Ações e detalhes do atendimento">${icon('more', 22)}</summary><div class="conversation-overflow-panel">
         <button type="button" data-action="modal" data-modal="conversation-details" data-id="${esc(selected.id)}">${icon('info', 18)} Dados do atendimento</button>
+        ${mayTakeOver ? `<button type="button" data-action="modal" data-modal="take-over" data-id="${esc(selected.id)}">${icon('user-round-check', 17)} Assumir atendimento</button>` : ''}
         ${canOperate ? `<button type="button" data-action="modal" data-modal="transfer" data-id="${esc(selected.id)}">${icon('transfer', 18)} Transferir</button><button type="button" data-action="modal" data-modal="close" data-id="${esc(selected.id)}">${icon('check-circle', 18)} Encerrar atendimento</button>` : ''}
       </div></details>
     </header>
     <div class="conversation-context">
-      <span class="inbox-context-status" data-status="${esc(selected.status)}"><i></i>${esc(statuses[selected.status] ?? '—')}</span>
+      <span class="inbox-context-status" data-status="${esc(selected.status)}"><i></i>${isObservedEntry(state, selected) ? 'Em observação' : esc(statuses[selected.status] ?? '—')}</span>
       <span class="inbox-context-department">${departmentMark(department, 14)}${esc(department?.name ?? 'Sem departamento')}</span>
       ${owner ? `<span>${icon('headset', 14)}${esc(owner.name)}</span>` : ''}
     </div>
@@ -333,6 +340,18 @@ export function renderTransferOutcome(state, departmentId) {
 export function renderOperationModal(name,state,id) {
   const c = state.conversations.find(item => item.id === id);
   if (!c) return '';
+  if (name === 'take-over') {
+    if (!can(state, 'takeOver') || c.status !== 'active' || c.agentId === state.currentUserId) return '';
+    const owner = state.users.find(item => item.id === c.agentId);
+    return title('Assumir atendimento', `Você passará a acompanhar a conversa com ${esc(c.name)}.`) +
+      `<form class="dialog-body" data-form="takeOver">
+        <input type="hidden" name="id" value="${esc(c.id)}">
+        <input type="hidden" name="expectedAgentId" value="${esc(c.agentId ?? '')}">
+        <input type="hidden" name="expectedAssignedAt" value="${esc(c.assignedAt ?? '')}">
+        <dl class="conversation-detail-list"><div><dt>Responsável atual</dt><dd>${esc(owner?.name ?? 'Sem responsável')}</dd></div></dl>
+        <div class="dialog-foot"><button type="button" class="btn btn-secondary" data-action="close-modal">Cancelar</button><button type="submit" class="btn btn-primary">Confirmar e assumir</button></div>
+      </form>`;
+  }
   if (name === 'conversation-details') {
     if (!getVisibleConversations(state).some(item => item.id === c.id)) return '';
     const department = state.departments.find(item => item.id === c.departmentId)?.name ?? 'Sem departamento';

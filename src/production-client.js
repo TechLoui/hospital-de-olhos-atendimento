@@ -28,7 +28,9 @@ async function fetchApi(path, options = {}) {
 
 export async function discoverProduction() {
   const response = await fetchApi('config');
-  const requiresServer = globalThis.document?.querySelector('meta[name="hospital-runtime"]')?.content === 'production';
+  const officialHost = ['atendimentohospitaldeolhos.com.br', 'www.atendimentohospitaldeolhos.com.br']
+    .includes(globalThis.location?.hostname);
+  const requiresServer = officialHost || globalThis.document?.querySelector('meta[name="hospital-runtime"]')?.content === 'production';
   if (response.status === 404 || (response.ok && !isJson(response))) {
     if (requiresServer) throw new ApiError(503, 'Não foi possível conectar ao servidor da central. Confira a publicação e tente novamente.');
     return null;

@@ -32,6 +32,15 @@ test('a published frontend refuses demo fallback when its API route is absent or
   assert.equal(await discoverProduction(), null, 'The independent Sites preview can still use demo mode.');
 });
 
+test('the official domain requires the live API even if the production marker is missing', async context => {
+  const previousFetch = globalThis.fetch;
+  const previousLocation = globalThis.location;
+  context.after(() => { globalThis.fetch = previousFetch; globalThis.location = previousLocation; });
+  globalThis.location = new URL('https://atendimentohospitaldeolhos.com.br/');
+  globalThis.fetch = async () => Response.json({ mode: 'demo' });
+  await assert.rejects(discoverProduction(), error => error.status >= 500);
+});
+
 test('browser confirms presence while SSE is open and stops on connection loss or logout', async context => {
   context.mock.timers.enable({ apis: ['setInterval'] });
   const oldSource = globalThis.EventSource;

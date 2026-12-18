@@ -9,7 +9,7 @@ const leadStatuses = ['new', 'in_progress', 'converted', 'lost'];
 const permissions = {
   admin: new Set([
     'manageUsers', 'manageDepartments', 'manageCategories', 'manageFlow', 'manageSettings',
-    'viewAudit', 'viewReports', 'viewLeads', 'simulate', 'operate',
+    'viewAudit', 'viewReports', 'viewLeads', 'simulate', 'operate', 'takeOver',
   ]),
   supervisor: new Set(['viewReports', 'viewLeads', 'operate']),
   agent: new Set(['operate']),
@@ -70,6 +70,10 @@ function canSeeConversation(user, conversation) {
 export function getVisibleConversations(state) {
   const user = currentUser(state);
   return user ? state.conversations.filter((conversation) => canSeeConversation(user, conversation)) : [];
+}
+
+export function isObservedEntry(state, conversation) {
+  return state.whatsapp?.mode === 'observe' && conversation.channel === 'whatsapp' && conversation.status === 'queued';
 }
 
 export function getVisibleLeads(state) {
@@ -196,11 +200,28 @@ function receive(state, action, at, whatsapp) {
 function claim(state, action, at) {
   const conversation = findConversation(state, action.id, 'queued');
   const user = currentUser(state);
-  if (!inDepartment(user, conversation.departmentId) || user.status !== 'available') {
-    fail('Fique disponível para assumir um atendimento do seu departamento.');
+  if (user.role !== 'admin') {
+    if (!inDepartment(user, conversation.departmentId) || user.status !== 'available') {
+      fail('Fique disponível para assumir um atendimento do seu departamento.');
+    }
+    if (activeLoad(state, user.id) >= agentCapacity(state, user)) fail('Você atingiu o limite de atendimentos simultâneos.');
   }
-  if (activeLoad(state, user.id) >= agentCapacity(state, user)) fail('Você atingiu o limite de atendimentos simultâneos.');
   assign(state, conversation, user, at, true);
+}
+
+function takeOver(state, action, at) {
+  requirePermission(state, 'takeOver');
+  const conversation = findConversation(state, action.id, 'active');
+  const user = currentUser(state);
+  if (conversation.agentId === user.id) fail('Você já é responsável por este atendimento.');
+  if ((conversation.agentId ?? '') !== action.expectedAgentId || (conversation.assignedAt ?? '') !== action.expectedAssignedAt) {
+    fail('O responsável mudou. Atualize a conversa antes de assumir.');
+  }
+  const previous = state.users.find(item => item.id === conversation.agentId);
+  assign(state, conversation, user, at, true);
+  if (previous && previous.role !== 'admin' && (state.whatsappChannel?.mode ?? state.whatsapp?.mode) !== 'observe') {
+    dispatchQueue(state, at);
+  }
 }
 
 function reply(state, action, at) {
@@ -422,6 +443,7 @@ export function applyAction(state, action, { at = new Date().toISOString(), what
   switch (action.type) {
     case 'receive': receive(next, action, at, whatsapp); break;
     case 'claim': claim(next, action, at); break;
+    case 'takeOver': takeOver(next, action, at); break;
     case 'reply': reply(next, action, at); break;
     case 'close': closeConversation(next, action, at); break;
     case 'transfer': transfer(next, action, at); break;
@@ -462,11 +484,12 @@ export function getMetrics(state, days = 7) {
   const user = currentUser(state);
   const departments = state.departments
     .filter((department) => user && inDepartment(user, department.id))
-    .map(({ id, name, color }) => ({ id, name, color, received: 0, active: 0, queued: 0, closed: 0 }));
+    .map(({ id, name, color }) => ({ id, name, color, received: 0, active: 0, queued: 0, observed: 0, closed: 0 }));
   const departmentsById = new Map(departments.map((item) => [item.id, item]));
   let received = 0;
   let active = 0;
   let queued = 0;
+  let observed = 0;
   let closed = 0;
   const responseTimes = [];
 
@@ -488,6 +511,10 @@ export function getMetrics(state, days = 7) {
     if (item.status === 'queued') {
       queued++;
       if (department) department.queued++;
+      if (isObservedEntry(state, item)) {
+        observed++;
+        if (department) department.observed++;
+      }
     }
     if (item.closedAt) {
       const closedDay = dateSlots.get(formatDay(item.closedAt));
@@ -500,7 +527,7 @@ export function getMetrics(state, days = 7) {
   }
   const responded = responseTimes.length;
   return {
-    received, active, queued, closed, responded,
+    received, active, queued, observed, closed, responded,
     avgFirstResponseMinutes: responded ? responseTimes.reduce((total, duration) => total + duration, 0) / responded : null,
     slaPercent: responded ? 100 * responseTimes.filter((duration) => duration <= state.settings.slaMinutes).length / responded : null,
     leads: getVisibleLeads(state).filter((lead) => dateSlots.has(formatDay(lead.createdAt))).length,

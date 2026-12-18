@@ -518,6 +518,28 @@ test('commits one claim when two accounts compete for the same waiting conversat
   assert.equal(detail.messages.filter((message) => message.text.includes('atribuído')).length, 1);
 });
 
+test('two administrators cannot take over the same assignment from a stale view', async () => {
+  const db = firestoreFixture();
+  const store = createStore(db);
+  await store.init(bootstrap);
+  const otherAdmins = ['admin-2', 'admin-3'];
+  for (const id of otherAdmins) {
+    await store.act(bootstrap.id, { type: 'saveUser', user: { id, name: id, email: `${id}@example.test`, role: 'admin' } }, { allowCreateWithId: true });
+    await store.setPasswordChanged(id);
+  }
+  await store.act('system', inbound('wamid.takeover', { optionId: 'menu-exames' }));
+  const [queued] = (await store.read(bootstrap.id)).conversations;
+  const [assigned] = (await store.act(bootstrap.id, { type: 'claim', id: queued.id })).conversations;
+  const action = { type: 'takeOver', id: assigned.id, expectedAgentId: bootstrap.id, expectedAssignedAt: assigned.assignedAt };
+  const results = await Promise.allSettled(otherAdmins.map(id => store.act(id, action)));
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  assert.match(results.find(result => result.status === 'rejected').reason.message, /responsável mudou/);
+  const detail = await store.readConversation(bootstrap.id, assigned.id);
+  assert.equal(detail.departmentId, assigned.departmentId);
+  assert.ok(otherAdmins.includes(detail.agentId));
+  assert.equal(detail.messages.filter(message => message.from === 'system').length, 2);
+});
+
 test('blocks human sends outside the WhatsApp window without creating an outbox job', async () => {
   const db = firestoreFixture();
   const store = createStore(db);

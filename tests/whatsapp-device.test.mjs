@@ -5,7 +5,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createDeviceConnection } from '../server/whatsapp-device.mjs';
+import { createDeviceConnection, readDeviceConfig } from '../server/whatsapp-device.mjs';
+
+test('a persistent QR session can be prepared while Meta is the selected transport', () => {
+  const volume = join(tmpdir(), 'hospital-volume-test');
+  const config = {
+    WHATSAPP_TRANSPORT: 'meta',
+    WHATSAPP_DEVICE_PAIRING_ENABLED: 'true',
+    WHATSAPP_DEVICE_PHONE: '5511000000000',
+    WHATSAPP_DEVICE_SESSION_PATH: join(volume, 'whatsapp'),
+    RAILWAY_ENVIRONMENT: 'production',
+    RAILWAY_VOLUME_MOUNT_PATH: volume,
+  };
+  assert.equal(readDeviceConfig({ ...config, WHATSAPP_DEVICE_PAIRING_ENABLED: 'false' }), undefined);
+  assert.equal(readDeviceConfig(config).authDirectory, join(volume, 'whatsapp', 'device-5511000000000'));
+  assert.throws(() => readDeviceConfig({ ...config, RAILWAY_VOLUME_MOUNT_PATH: '' }), /Monte o volume/);
+});
 
 test('device session renders a temporary QR, ignores history and groups, and exchanges text after linking', async context => {
   const directory = await mkdtemp(join(tmpdir(), 'hospital-device-test-'));

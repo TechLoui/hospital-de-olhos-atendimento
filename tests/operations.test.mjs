@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { renderDashboard } from '../src/dashboard.js';
+import { renderInbox, renderOperationModal } from '../src/inbox.js';
 import {
   applyAction, can, getMetrics, getVisibleConversations, getVisibleLeads, initialState,
 } from '../src/operations.js';
@@ -60,6 +62,34 @@ test('agent access is scoped to assigned conversations and the queues in their d
   assert.equal(next.conversations.find((item) => item.id === 'ativo-3').messages.at(-1).text, 'Olá!');
 });
 
+test('an administrator can respond across departments and explicitly become the responsible person', () => {
+  const state = initialState();
+  const conversation = state.conversations.find(item => item.id === 'ativo-3');
+  const originalOwner = conversation.agentId;
+  const action = { type: 'takeOver', id: conversation.id, expectedAgentId: originalOwner, expectedAssignedAt: conversation.assignedAt };
+  const withReply = applyAction(state, { type: 'reply', id: conversation.id, text: 'Mensagem administrativa' });
+  const replied = withReply.conversations.find(item => item.id === conversation.id);
+  assert.equal(replied.agentId, originalOwner);
+  assert.equal(replied.messages.at(-1).signature.userId, state.currentUserId);
+  assert.match(renderOperationModal('take-over', state, conversation.id), /Confirmar e assumir/);
+  assert.match(renderInbox(state, { tab: 'all', selected: conversation.id }), /data-modal="take-over"/);
+
+  const taken = applyAction(withReply, action);
+  const owned = taken.conversations.find(item => item.id === conversation.id);
+  assert.equal(owned.agentId, state.currentUserId);
+  assert.equal(owned.departmentId, conversation.departmentId);
+  assert.equal(owned.messages.at(-2).text, 'Mensagem administrativa');
+  assert.throws(() => applyAction(withReply, { ...action, expectedAssignedAt: '' }), /responsável mudou/);
+  assert.throws(() => applyAction({ ...state, currentUserId: originalOwner }, action), /permissão/);
+
+  state.users.find(item => item.id === state.currentUserId).status = 'away';
+  state.settings.routing = 'fifo';
+  const queued = state.conversations.find(item => item.status === 'queued');
+  assert.match(renderInbox(state, { tab: 'queued', selected: queued.id }), /data-action="claim"/);
+  const claimed = applyAction(state, { type: 'claim', id: queued.id });
+  assert.equal(claimed.conversations.find(item => item.id === queued.id).agentId, state.currentUserId);
+});
+
 test('transfers to the target department and continues the original waiting queue', () => {
   const state = initialState();
   const next = applyAction(state, { type: 'transfer', id: 'ativo-4', departmentId: 'agendamentos' });
@@ -80,4 +110,28 @@ test('rolling metrics and departmental totals are consistent with simulated acti
   const updated = getMetrics(receive(state, 'Contato novo', 'convenios'), 7);
   assert.equal(updated.received, metrics.received + 1);
   assert.equal(updated.queued, metrics.queued + 1);
+});
+
+test('WhatsApp observation keeps real entries visible without counting them as operational wait', () => {
+  const state = initialState();
+  state.whatsapp = { mode: 'observe' };
+  const [pending] = state.conversations.filter(item => item.status === 'queued');
+  const recent = new Date().toISOString();
+  state.conversations = [{ ...pending, channel: 'whatsapp', createdAt: recent, queuedAt: recent }];
+
+  const metrics = getMetrics(state);
+  assert.equal(metrics.received, 1);
+  assert.equal(metrics.queued, 1);
+  assert.equal(metrics.observed, 1);
+  assert.equal(metrics.departments.find(item => item.id === pending.departmentId).observed, 1);
+  assert.match(renderDashboard(state), /WhatsApp em observação/);
+  assert.doesNotMatch(renderDashboard(state), /Maior espera na fila/);
+  assert.match(renderInbox(state, { tab: 'queued', selected: pending.id }), /Em observação/);
+
+  state.whatsapp.mode = 'active';
+  const active = getMetrics(state);
+  assert.equal(active.received, 1);
+  assert.equal(active.queued, 1);
+  assert.equal(active.observed, 0);
+  assert.match(renderDashboard(state), /Maior espera na fila/);
 });

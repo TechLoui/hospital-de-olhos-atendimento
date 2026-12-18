@@ -1629,7 +1629,9 @@ document.addEventListener('click', async e => {
         target.disabled = true;
         try {
           await update({type:'claim',id});
+          view.tab = 'all';
           render();
+          focusConversation();
           notify('Atendimento atribuído a você.');
         } finally {
           target.disabled = false;
@@ -1904,6 +1906,10 @@ document.addEventListener('submit', async e => {
       replyDrafts.sent(id, v.text);
       const composer = root.querySelector('#message');
       if (composer?.form.elements.id.value === id && composer.value === v.text) composer.value = '';
+    },
+    takeOver: async () => {
+      await update({ type: 'takeOver', id, expectedAgentId: v.expectedAgentId, expectedAssignedAt: v.expectedAssignedAt });
+      return 'Atendimento atribuído a você.';
     },
     close: async () => { await update({type:'close',id,categoryId:v.categoryId,notes:v.notes}); view.tab = 'all'; return state.leads.some(l => l.conversationId === id) ? 'Atendimento encerrado e lead encaminhado.' : 'Atendimento encerrado.'; },
     transfer: async () => {

@@ -195,6 +195,9 @@ function cleanAction(input) {
       return { type, id: id(input.id), allowed: boolean(input.allowed), source: string(input.source, 200, true) };
     case 'claim':
       return { type, id: id(input.id) };
+    case 'takeOver':
+      return { type, id: id(input.id), expectedAgentId: input.expectedAgentId === '' ? '' : id(input.expectedAgentId),
+        expectedAssignedAt: string(input.expectedAssignedAt, 40) };
     case 'reply':
       return { type, id: id(input.id), text: string(input.text, 2000, true) };
     case 'close':
@@ -282,7 +285,7 @@ function loginThrottle() {
   };
 }
 
-export function createHospitalServer({ store, accounts, webhook, device, appOrigin, panelOrigin, staticDirectory, ready, wakeOutbox = () => {}, mediaClient, classifier, automationCapabilities = {}, metaConnection, campaigns }) {
+export function createHospitalServer({ store, accounts, webhook, device, deviceTransport = Boolean(device), appOrigin, panelOrigin, staticDirectory, ready, wakeOutbox = () => {}, mediaClient, classifier, automationCapabilities = {}, metaConnection, campaigns }) {
   const intakeTest = createIntakeRouter(classifier);
   const origin = new URL(appOrigin);
   const secure = origin.protocol === 'https:';
@@ -307,8 +310,8 @@ export function createHospitalServer({ store, accounts, webhook, device, appOrig
   }
 
   function project(state) {
-    const result = userFacingState(state, Boolean(webhook || device));
-    if (device) result.whatsapp.connected = device.connected();
+    const result = userFacingState(state, Boolean(webhook || deviceTransport));
+    if (deviceTransport) result.whatsapp.connected = device.connected();
     const actor = currentUser(state);
     if (!actor.mustChangePassword && actor.role === 'admin') {
       result.automationCapabilities = { ...automationCapabilities, campaigns: campaigns?.publicConfig() ?? { configured: false, maxRecipients: 100, reason: 'Os envios ainda precisam ser habilitados após a conferência do canal.' } };
@@ -479,7 +482,7 @@ export function createHospitalServer({ store, accounts, webhook, device, appOrig
     if (profile.mustChangePassword) throw new HttpError(403, 'Altere a senha inicial para acessar o painel.');
     if (req.method === 'POST' && pathname === '/api/support/report') {
       if (profile.role !== 'admin') throw new HttpError(403, 'Somente a administração pode reportar problemas pelo canal do hospital.');
-      if (!(device ? device.connected() : webhook)) throw new HttpError(409, 'O WhatsApp do hospital ainda está desconectado.');
+      if (!(deviceTransport ? device.connected() : webhook)) throw new HttpError(409, 'O WhatsApp do hospital ainda está desconectado.');
       throttle(`support:${profile.id}`, 4);
       const input = await jsonBody(req, 4096);
       const report = {
@@ -628,7 +631,7 @@ export function createHospitalServer({ store, accounts, webhook, device, appOrig
     }
     if (req.method === 'POST' && pathname === '/api/actions') {
       const action = cleanAction(await jsonBody(req));
-      if (action.type === 'reply' && device && !device.connected()) throw new HttpError(409, 'O WhatsApp do hospital está desconectado.');
+      if (action.type === 'reply' && deviceTransport && !device.connected()) throw new HttpError(409, 'O WhatsApp do hospital está desconectado.');
       let state;
       if (action.type === 'saveUser') {
         if (profile.role !== 'admin') throw new HttpError(403, 'Somente a administração pode gerenciar usuários.');

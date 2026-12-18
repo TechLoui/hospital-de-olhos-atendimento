@@ -19,16 +19,20 @@ export function downloadCsv(filename, rows) {
 
 export function exportOperations(state, days) {
   const metrics = getMetrics(state, days);
+  const observing = state.whatsapp?.mode === 'observe';
+  const observationColumn = observing ? ['Em observação agora'] : [];
   downloadCsv(`atendimento-${days}d-${metrics.daily.at(-1).date}.csv`, [
-    ['Início', 'Fim', 'Recebidos', 'Encerrados', '1ª resposta média (min)', 'Na meta (%)', 'Em atendimento agora', 'Na fila agora'],
+    ['Início', 'Fim', 'Recebidos', 'Encerrados', '1ª resposta média (min)', 'Na meta (%)', 'Em atendimento agora', 'Na fila agora', ...observationColumn],
     [metrics.daily[0].date, metrics.daily.at(-1).date, metrics.received, metrics.closed,
       metrics.avgFirstResponseMinutes === null ? '' : decimal.format(metrics.avgFirstResponseMinutes),
-      metrics.slaPercent === null ? '' : decimal.format(metrics.slaPercent), metrics.active, metrics.queued],
+      metrics.slaPercent === null ? '' : decimal.format(metrics.slaPercent), metrics.active, metrics.queued - metrics.observed,
+      ...(observing ? [metrics.observed] : [])],
     [],
     ['Dia', 'Recebidos', 'Encerrados'],
     ...metrics.daily.map(({ date, received, closed }) => [date, received, closed]),
     [],
-    ['Departamento', 'Recebidos', 'Encerrados', 'Em atendimento agora', 'Na fila agora'],
-    ...metrics.departments.map(({ name, received, closed, active, queued }) => [name, received, closed, active, queued]),
+    ['Departamento', 'Recebidos', 'Encerrados', 'Em atendimento agora', 'Na fila agora', ...observationColumn],
+    ...metrics.departments.map(({ name, received, closed, active, queued, observed }) =>
+      [name, received, closed, active, queued - observed, ...(observing ? [observed] : [])]),
   ]);
 }

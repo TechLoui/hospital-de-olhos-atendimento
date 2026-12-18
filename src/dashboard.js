@@ -1,4 +1,4 @@
-import { can, currentUser, getMetrics, getVisibleConversations } from './operations.js';
+import { can, currentUser, getMetrics, getVisibleConversations, isObservedEntry } from './operations.js';
 import { esc, fmtDate, fmtTime, icon, icon3d } from './ui.js';
 import { departmentMark, visualMark } from './page-identity.js';
 
@@ -34,18 +34,21 @@ function waitingTime(conversations, now) {
   return remaining ? `${hours} h ${remaining} min` : `${hours} h`;
 }
 
-function renderShift(metrics, conversations, now) {
+function renderShift(state, metrics, conversations, now) {
+  const observing = state.whatsapp?.mode === 'observe';
+  const showWait = !observing || metrics.queued > metrics.observed;
+  const wait = showWait ? waitingTime(conversations.filter(item => !isObservedEntry(state, item)), now) : 'Pausadas';
   return `<section class="shift-brief" aria-labelledby="shift-title">
     <div class="shift-title">
       ${icon('activity', 17)}
-      <h2 id="shift-title">Atendimento agora</h2>
+      <h2 id="shift-title">${observing ? 'WhatsApp em observação' : 'Atendimento agora'}</h2>
     </div>
     <dl class="shift-counts">
       <div data-metric="active"><dt>${visualMark('headset', 'blue', 17)} Em atendimento</dt><dd>${number.format(metrics.active)}</dd></div>
-      <div data-metric="queued"><dt>${visualMark('inbox-tray', 'sand', 17)} Na fila</dt><dd>${number.format(metrics.queued)}</dd></div>
-      <div><dt>${visualMark('clock', 'violet', 17)} Maior espera na fila</dt><dd>${esc(waitingTime(conversations, now))}</dd></div>
+      <div data-metric="${observing ? 'observed' : 'queued'}"><dt>${visualMark('inbox-tray', 'sand', 17)} ${observing ? 'Em observação' : 'Na fila'}</dt><dd>${number.format(observing ? metrics.observed : metrics.queued)}</dd></div>
+      <div><dt>${visualMark('clock', 'violet', 17)} ${showWait ? 'Maior espera na fila' : 'Respostas pela central'}</dt><dd>${esc(wait)}</dd></div>
     </dl>
-    <button type="button" class="dashboard-link" data-page="inbox" data-inbox-tab="queued">Abrir fila ${icon('arrow', 15)}</button>
+    <button type="button" class="dashboard-link" data-page="inbox" data-inbox-tab="queued">${observing ? 'Ver entradas' : 'Abrir fila'} ${icon('arrow', 15)}</button>
   </section>`;
 }
 
@@ -116,18 +119,19 @@ function renderLedger(metrics, days, selectedDay) {
   </section>`;
 }
 
-function renderQueues(departments) {
+function renderQueues({ departments, queued, observed }, observing) {
+  const showQueue = !observing || queued > observed;
   const queues = [...departments].sort((left, right) => right.queued - left.queued || right.active - left.active);
   return `<section class="dashboard-section dashboard-queues" aria-labelledby="queues-title">
     <header class="dashboard-section-head">
-      <h2 id="queues-title">Filas por departamento</h2>
+      <h2 id="queues-title">${observing ? 'Entradas por departamento' : 'Filas por departamento'}</h2>
     </header>
     ${queues.length ? `<table class="data-table dashboard-queue-table">
-      <thead><tr><th scope="col">Departamento</th><th scope="col">Em atendimento</th><th scope="col">Na fila</th></tr></thead>
+      <thead><tr><th scope="col">Departamento</th><th scope="col">Em atendimento</th>${showQueue ? '<th scope="col">Na fila</th>' : ''}${observing ? '<th scope="col">Em observação</th>' : ''}</tr></thead>
       <tbody>
-        ${queues.map(({ name, active, queued }) => `<tr>
+        ${queues.map(({ name, active, queued, observed }) => `<tr>
           <th scope="row"><span class="queue-department">${departmentMark({ name }, 16)}<span>${esc(name)}${active || queued ? `<span class="queue-meter" aria-hidden="true"><i style="width:${100 * queued / (active + queued)}%"></i></span>` : ''}</span></span></th>
-          <td>${number.format(active)}</td><td class="${queued ? 'queue-waiting' : ''}">${number.format(queued)}</td>
+          <td>${number.format(active)}</td>${showQueue ? `<td class="${queued > observed ? 'queue-waiting' : ''}">${number.format(queued - observed)}</td>` : ''}${observing ? `<td>${number.format(observed)}</td>` : ''}
         </tr>`).join('')}
       </tbody>
     </table>` : '<p class="dashboard-empty">Nenhum departamento disponível.</p>'}
@@ -147,15 +151,17 @@ function renderRecent(state, conversations, today) {
         <th scope="col" class="recent-agent">Atendente</th><th scope="col">Status</th>
         <th scope="col" class="recent-time">Entrada</th><th scope="col"><span class="sr-only">Ações</span></th>
       </tr></thead>
-      <tbody>${recent.map(({ id, name, departmentId, agentId, status, createdAt }) => {
+      <tbody>${recent.map(item => {
+        const { id, name, departmentId, agentId, status, createdAt } = item;
+        const observing = isObservedEntry(state, item);
         const department = state.departments.find((item) => item.id === departmentId)?.name ?? '—';
         const agent = state.users.find((item) => item.id === agentId)?.name;
         const arrival = localDay.format(new Date(createdAt)) === today ? fmtTime(createdAt) : fmtDate(createdAt);
         return `<tr data-action="conversation" data-id="${esc(id)}">
           <td><strong>${esc(name)}</strong><small class="recent-department-inline">${esc(department)}</small></td>
           <td class="recent-department">${esc(department)}</td>
-          <td class="recent-agent">${agent ? esc(agent) : '<span class="recent-unassigned">Aguardando atribuição</span>'}</td>
-          <td><span class="recent-status" data-status="${esc(status)}">${esc(statuses[status] ?? '—')}</span></td>
+          <td class="recent-agent">${agent ? esc(agent) : `<span class="recent-unassigned">${observing ? 'Sem atribuição' : 'Aguardando atribuição'}</span>`}</td>
+          <td><span class="recent-status" data-status="${esc(status)}">${observing ? 'Em observação' : esc(statuses[status] ?? '—')}</span></td>
           <td class="recent-time"><time datetime="${esc(createdAt)}" title="${esc(fmtDate(createdAt))}">${esc(arrival)}</time></td>
           <td><button type="button" class="table-action" data-action="conversation" data-id="${esc(id)}" aria-label="Abrir conversa de ${esc(name)}">${icon('chevron', 17)}</button></td>
         </tr>`;
@@ -179,8 +185,8 @@ export function renderDashboard(state, days = 7, selectedDay = '') {
         <button type="button" class="btn btn-primary" data-page="inbox">${icon('inbox', 16)} Abrir caixa de entrada</button>
       </div>
     </header>
-    ${renderShift(metrics, conversations, now)}
-    <div class="dashboard-workload">${renderLedger(metrics, period, selectedDay)}${renderQueues(metrics.departments)}</div>
+    ${renderShift(state, metrics, conversations, now)}
+    <div class="dashboard-workload">${renderLedger(metrics, period, selectedDay)}${renderQueues(metrics, state.whatsapp?.mode === 'observe')}</div>
     ${renderRecent(state, conversations, today)}
     ${can(state, 'manageSettings') ? `<nav class="dashboard-quicklinks" aria-label="Acessos rápidos"><button type="button" data-page="team">${icon3d('users', 34)} Gerenciar equipe</button><button type="button" data-page="flow">${icon3d('flow', 34)} Ajustar pré-atendimento</button><button type="button" data-page="automation">${icon3d('flow', 34, 'sparkles')} Assuntos e automação</button></nav>` : ''}
   </div>`;

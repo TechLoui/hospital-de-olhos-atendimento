@@ -108,6 +108,7 @@ export function start(env = process.env) {
 
   const transport = env.WHATSAPP_TRANSPORT || 'meta';
   if (!['meta', 'device'].includes(transport)) throw new Error('WHATSAPP_TRANSPORT deve ser meta ou device.');
+  const deviceTransport = transport === 'device';
   const deviceConfig = readDeviceConfig(env);
   const whatsapp = transport === 'meta' ? readWhatsAppConfig(env) : undefined;
   const channelMode = readChannelMode(env);
@@ -124,22 +125,24 @@ export function start(env = process.env) {
   let deviceStatusUpdate = Promise.resolve();
   const device = deviceConfig ? createDeviceConnection({ ...deviceConfig,
     async onReceive(action) {
+      if (!deviceTransport) return;
       await store.act('system', action);
       outbox?.wake();
     },
     onConnectionChange(connected) {
+      if (!deviceTransport) return;
       if (connected) outbox?.wake();
       deviceStatusUpdate = deviceStatusUpdate.then(() => store.publishDeviceConnection(connected))
         .catch(() => console.error('Falha ao publicar o status do aparelho conectado.'));
     },
   }) : undefined;
-  const sender = device?.client ?? mediaClient;
+  const sender = deviceTransport ? device.client : mediaClient;
   const outbox = sender ? createOutbox(db, sender, {
     campaignsEnabled: transport === 'meta' && env.WHATSAPP_CAMPAIGNS_ENABLED === 'true',
     campaignRoutingConfirmed: env.META_CAMPAIGNS_ROUTING_CONFIRMED === 'true',
     campaignIntervalMs: campaignInterval(env.WHATSAPP_CAMPAIGN_INTERVAL_SECONDS),
-    available: device?.connected,
-    preferPhone: Boolean(device),
+    available: deviceTransport ? device.connected : undefined,
+    preferPhone: deviceTransport,
   }) : null;
   const webhook = whatsapp ? createWebhook(store, outbox, whatsapp) : undefined;
   let initialized = false;
@@ -163,6 +166,7 @@ export function start(env = process.env) {
     accounts,
     webhook,
     device,
+    deviceTransport,
     appOrigin,
     panelOrigin,
     staticDirectory: fileURLToPath(new URL('../dist/', import.meta.url)),
@@ -182,7 +186,7 @@ export function start(env = process.env) {
     try {
       await store.configureChannelMode(channelMode, transport);
       if (stopping) return;
-      if (device) await store.publishDeviceConnection(false);
+      if (deviceTransport) await store.publishDeviceConnection(false);
       if (stopping) return;
       initialized = true;
       if (channelMode === 'active') outbox?.start();

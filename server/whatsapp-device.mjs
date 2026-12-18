@@ -33,7 +33,7 @@ export function deviceInbound(message, content) {
 }
 
 export function readDeviceConfig(env) {
-  if ((env.WHATSAPP_TRANSPORT ?? 'meta') !== 'device') return undefined;
+  if (env.WHATSAPP_TRANSPORT !== 'device' && env.WHATSAPP_DEVICE_PAIRING_ENABLED !== 'true') return undefined;
   const expectedPhone = env.WHATSAPP_DEVICE_PHONE ?? '';
   const configuredPath = env.WHATSAPP_DEVICE_SESSION_PATH ?? '';
   if (!phonePattern.test(expectedPhone) || !isAbsolute(configuredPath)) {
@@ -43,6 +43,13 @@ export function readDeviceConfig(env) {
   const fromWorkspace = relative(workspace, path);
   if ((!isAbsolute(fromWorkspace) && fromWorkspace !== '..' && !fromWorkspace.startsWith('..' + sep)) || path === resolve(path, '..')) {
     throw new Error('Guarde a sessão do WhatsApp em uma pasta privada fora do projeto.');
+  }
+  if (env.RAILWAY_ENVIRONMENT) {
+    const mount = env.RAILWAY_VOLUME_MOUNT_PATH ?? '';
+    const fromMount = relative(mount, path);
+    if (!isAbsolute(mount) || isAbsolute(fromMount) || fromMount === '..' || fromMount.startsWith('..' + sep)) {
+      throw new Error('Monte o volume do WhatsApp no Railway e aponte a sessão para dentro dele.');
+    }
   }
   return { expectedPhone, authDirectory: join(path, `device-${expectedPhone}`) };
 }

@@ -407,6 +407,8 @@ function dateLabel(date) {
 
 function reports(state, { reportDays }) {
   const report = getMetrics(state, reportDays);
+  const observing = state.whatsapp?.mode === 'observe';
+  const showQueue = !observing || report.queued > report.observed;
   const maxValue = Math.max(1, ...report.daily.flatMap((day) => [day.received, day.closed]));
   const scale = Math.max(1, Math.ceil(maxValue / 4));
   const maxTick = scale * 4;
@@ -420,7 +422,9 @@ function reports(state, { reportDays }) {
   const units = report.departments.map((department) => `<li>
     <span class="admin-department-name">${departmentMark(department, 18)}<strong>${esc(department.name)}</strong></span>
     <dl><div><dt>Recebidos</dt><dd>${department.received}</dd></div><div><dt>Encerrados</dt><dd>${department.closed}</dd></div>
-      <div><dt>Em curso</dt><dd>${department.active}</dd></div><div><dt>Na fila</dt><dd>${department.queued}</dd></div></dl>
+      <div><dt>Em curso</dt><dd>${department.active}</dd></div>
+      ${showQueue ? `<div><dt>Na fila</dt><dd>${department.queued - department.observed}</dd></div>` : ''}
+      ${observing ? `<div><dt>Em observação</dt><dd>${department.observed}</dd></div>` : ''}</dl>
   </li>`).join('');
   const avg = report.avgFirstResponseMinutes;
   const number = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
@@ -444,7 +448,7 @@ function reports(state, { reportDays }) {
       </div><details class="admin-report-details"><summary>Ver dados por dia</summary>
         ${table(['Dia', 'Recebidos', 'Encerrados'], daily, 'Nenhum dado para o período.')}
       </details>`, legend)}
-    ${panel('Por departamento', 'Volume no período e fila atual.',
+    ${panel('Por departamento', observing ? 'Volume no período e entradas em observação.' : 'Volume no período e fila atual.',
       units ? `<ul class="admin-report-units">${units}</ul>`
         : emptyState('building', 'Nenhum departamento disponível'), '', 'units')}</div>`;
 }
