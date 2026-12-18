@@ -20,13 +20,13 @@ function administrator(profile) {
   }
 }
 
-function encryptionKey(value) {
+export function encryptionKey(value) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(value)) return null;
   const decoded = Buffer.from(value, 'base64');
   return decoded.length === 32 && decoded.toString('base64') === value ? decoded : null;
 }
 
-function encrypt(value, key, additionalData) {
+export function encrypt(value, key, additionalData) {
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   cipher.setAAD(Buffer.from(additionalData));
@@ -34,7 +34,7 @@ function encrypt(value, key, additionalData) {
   return { algorithm: 'aes-256-gcm', iv: iv.toString('base64'), ciphertext: ciphertext.toString('base64'), tag: cipher.getAuthTag().toString('base64') };
 }
 
-function decrypt(value, key, additionalData) {
+export function decrypt(value, key, additionalData) {
   if (!key || value?.algorithm !== 'aes-256-gcm' || typeof value.iv !== 'string'
     || typeof value.ciphertext !== 'string' || typeof value.tag !== 'string'
     || value.ciphertext.length > 6000) throw new Error('Invalid encrypted connection');
@@ -47,7 +47,7 @@ function decrypt(value, key, additionalData) {
   return Buffer.concat([decipher.update(Buffer.from(value.ciphertext, 'base64')), decipher.final()]).toString('utf8');
 }
 
-async function boundedJson(response) {
+export async function boundedJson(response) {
   const length = response.headers.get('content-length');
   if (length !== null && (!/^\d+$/.test(length) || Number(length) > 65_536)) {
     await response.body?.cancel(); throw new Error('Invalid Meta response');

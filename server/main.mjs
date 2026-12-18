@@ -7,6 +7,7 @@ import { createWhatsAppClient, parseWebhook, verifyChallenge, verifySignature } 
 import { createClassifier, getAutomationCapabilities } from './automation.mjs';
 import { createIntakeRouter } from './intake-routing.mjs';
 import { createMetaConnection } from './meta-connection.mjs';
+import { createMetaTokenRotation } from './meta-token-rotation.mjs';
 import { createDeviceConnection, readDeviceConfig } from './whatsapp-device.mjs';
 import { campaignInterval, createCampaigns } from './campaigns.mjs';
 
@@ -115,13 +116,15 @@ export function start(env = process.env) {
   const { auth, db } = connectFirebase(env);
   const classifier = createClassifier({ env });
   const metaConnection = transport === 'meta' ? createMetaConnection({ env, db }) : undefined;
-  const campaigns = transport === 'meta' ? createCampaigns({ env, db, getAccessToken: () => env.META_EMBEDDED_SIGNUP_ENABLED === 'true' ? metaConnection.getAccessToken() : env.META_ACCESS_TOKEN }) : undefined;
+  const tokenRotation = transport === 'meta' && env.META_EMBEDDED_SIGNUP_ENABLED !== 'true' ? createMetaTokenRotation({ env, db }) : undefined;
+  const accessTokenProvider = env.META_EMBEDDED_SIGNUP_ENABLED === 'true' ? metaConnection?.getAccessToken : tokenRotation?.getAccessToken;
+  const campaigns = transport === 'meta' ? createCampaigns({ env, db, getAccessToken: accessTokenProvider ?? (() => env.META_ACCESS_TOKEN) }) : undefined;
   const store = createStore(db, { classifier,
     routeIntake: env.WHATSAPP_INTAKE_ROUTING_ENABLED === 'true' ? createIntakeRouter(classifier) : undefined,
     automaticTyping: env.WHATSAPP_AUTOMATIC_TYPING === 'true',
   });
   const accounts = createAccounts(auth, store, env);
-  const mediaClient = whatsapp ? createWhatsAppClient({ ...whatsapp, ...(env.META_EMBEDDED_SIGNUP_ENABLED === 'true' && { accessTokenProvider: () => metaConnection.getAccessToken() }) }) : undefined;
+  const mediaClient = whatsapp ? createWhatsAppClient({ ...whatsapp, accessTokenProvider }) : undefined;
   let deviceStatusUpdate = Promise.resolve();
   const device = deviceConfig ? createDeviceConnection({ ...deviceConfig,
     async onReceive(action) {
@@ -189,6 +192,7 @@ export function start(env = process.env) {
       if (deviceTransport) await store.publishDeviceConnection(false);
       if (stopping) return;
       initialized = true;
+      tokenRotation?.start();
       if (channelMode === 'active') outbox?.start();
       void device?.restore().catch(() => console.error('Falha ao reabrir a sessão do aparelho conectado.'));
     } catch (error) {
@@ -206,6 +210,7 @@ export function start(env = process.env) {
   const stop = () => {
     stopping = true;
     clearTimeout(initializationTimer);
+    tokenRotation?.stop();
     outbox?.stop();
     device?.stop();
     server.stopStreams();
