@@ -1,4 +1,4 @@
-import { initialState, applyAction, can, currentUser, getVisibleConversations, getVisibleLeads } from './operations.js';
+import { initialState, applyAction, can, currentUser, getVisibleConversations, getVisibleLeads, isObservedEntry } from './operations.js';
 import { icon, icon3d, esc, avatar, fmtDate, fmtTime } from './ui.js';
 import { renderInbox, renderOperationModal, renderClosureOutcome, renderTransferOutcome } from './inbox.js';
 import { getAdminLeadResults, renderAdmin, renderAdminModal, renderLeadTransferOutcome } from './admin-views.js';
@@ -522,7 +522,7 @@ document.addEventListener('keydown', event => {
 });
 
 function sidebar(actor,queued) {
-  const channelStatus = state.whatsapp?.connected === true ? 'Conectado'
+  const channelStatus = state.whatsapp?.connected === true ? (state.whatsapp.mode === 'observe' ? 'Em observação' : 'Conectado')
     : state.whatsapp?.configured === true ? 'Configurado' : 'Não conectado';
   const profileLabel = actor.role === 'agent'
     ? `<small data-presence="${esc(actor.status)}"><i aria-hidden="true"></i>${esc(presenceText[actor.status] ?? 'Offline')}</small>`
@@ -712,7 +712,7 @@ function render(preserveSearch = false) {
   const focused = document.activeElement;
   const controlAction = focused?.dataset.action;
   const retainControl = ['dashboard-range', 'dashboard-day', 'report-range'].includes(controlAction);
-  const queued = getVisibleConversations(state).filter(c => c.status === 'queued').length;
+  const queued = getVisibleConversations(state).filter(c => c.status === 'queued' && !isObservedEntry(state, c)).length;
   const notices = notifications({ readOpen: true }).filter(notice => notice.unread);
   const unread = notices.length;
   const cursor = preserveSearch ? document.activeElement?.selectionStart : null;

@@ -118,7 +118,12 @@ function userFacingState(state, whatsappConfigured) {
     flow: can(state, 'manageFlow') ? state.flow : { options: [] },
     settings: state.settings,
     quickReplies: visibleQuickReplies(state),
-    whatsapp: { configured: whatsappConfigured, connected: Boolean(whatsappConfigured && state.whatsappLastInboundAt), mode: state.whatsappChannel?.mode ?? 'active' },
+    whatsapp: {
+      configured: whatsappConfigured,
+      connected: Boolean(whatsappConfigured && state.whatsappLastInboundAt),
+      mode: state.whatsappChannel?.mode ?? 'active',
+      operationalSince: state.whatsappChannel?.operationalSince ?? null,
+    },
     automation: can(state, 'manageSettings') ? normalizeAutomation(state.automation) : { topics: normalizeAutomation(state.automation).topics.filter(topic => actor.departmentIds.includes(topic.departmentId)), campaigns: [], settings: {} },
   };
 }
@@ -285,7 +290,7 @@ function loginThrottle() {
   };
 }
 
-export function createHospitalServer({ store, accounts, webhook, device, deviceTransport = Boolean(device), appOrigin, panelOrigin, staticDirectory, ready, wakeOutbox = () => {}, mediaClient, classifier, automationCapabilities = {}, metaConnection, campaigns }) {
+export function createHospitalServer({ store, accounts, webhook, device, deviceTransport = Boolean(device), appOrigin, panelOrigin, staticDirectory, ready, wakeOutbox = () => {}, mediaClient, classifier, automationCapabilities = {}, automaticIntakeReplies = true, metaDisplayPhone, metaConnection, campaigns }) {
   const intakeTest = createIntakeRouter(classifier);
   const origin = new URL(appOrigin);
   const secure = origin.protocol === 'https:';
@@ -314,6 +319,12 @@ export function createHospitalServer({ store, accounts, webhook, device, deviceT
     if (deviceTransport) result.whatsapp.connected = device.connected();
     const actor = currentUser(state);
     if (!actor.mustChangePassword && actor.role === 'admin') {
+      Object.assign(result.whatsapp, {
+        transport: deviceTransport ? 'device' : 'meta',
+        displayPhone: deviceTransport ? device.snapshot().phone : metaDisplayPhone || null,
+        lastInboundAt: state.whatsappLastInboundAt ?? null,
+        automaticIntakeReplies,
+      });
       result.automationCapabilities = { ...automationCapabilities, campaigns: campaigns?.publicConfig() ?? { configured: false, maxRecipients: 100, reason: 'Os envios ainda precisam ser habilitados após a conferência do canal.' } };
       const meta = metaConnection?.publicConfig() ?? { configured: false, reason: 'A conexão pelo WhatsApp Business ainda precisa ser habilitada na Meta.' };
       const registration = state.whatsappConnection;
@@ -322,7 +333,7 @@ export function createHospitalServer({ store, accounts, webhook, device, deviceT
       result.integrations = { device: device?.snapshot() ?? { configured: false, status: 'disabled' }, meta: { ...meta, ...(confirmed && {
         numberOnBusinessApp: true, displayPhoneNumber: registration.displayPhoneNumber,
       }) } };
-      result.supportReport = { automatic: Boolean((device ? device.connected() : webhook) && state.whatsappLastInboundAt && state.whatsappChannel?.mode === 'active') };
+      result.supportReport = { automatic: Boolean((deviceTransport ? device.connected() : webhook) && state.whatsappLastInboundAt && state.whatsappChannel?.mode === 'active') };
     }
     return result;
   }

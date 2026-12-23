@@ -680,6 +680,54 @@ dialog:has(.admin-dialog-head) .field :is(input,select,textarea):focus-visible {
 .admin-whatsapp-identity p { max-width: 50ch; color: var(--admin-muted); font-size: .9375rem; line-height: 1.65; margin-top: 9px; }
 .admin-whatsapp-connect-action { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 12px; }
 .admin-whatsapp-connect-action p { color: var(--admin-muted); font-size: .8125rem; line-height: 1.6; }
+
+.wa-overview {
+  display: grid;
+  gap: clamp(12px, 2cqw, 21px);
+}
+.wa-channel-header,
+.wa-channel-metric,
+.wa-channel-workflow {
+  min-width: 0;
+  border: 1px solid var(--admin-rule);
+  border-radius: 16px;
+  background: var(--admin-paper);
+}
+.wa-channel-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: center;
+  padding: clamp(17px, 3.3cqw, 32px);
+  background: linear-gradient(115deg, color-mix(in srgb, var(--admin-paper) 92%, #2f9a80), var(--admin-paper) 78%);
+}
+.wa-channel-header > .visual-mark { --mark-size: clamp(42px, 7cqw, 64px); }
+.wa-channel-heading p,
+.wa-channel-number,
+.wa-channel-metric p,
+.wa-channel-workflow p { color: var(--admin-muted); }
+.wa-channel-heading p { margin: 0 0 3px; font-size: .8rem; font-weight: 600; }
+.wa-channel-heading h1 { margin: 0; font-size: clamp(1.3rem, 3.4cqw, 2rem); letter-spacing: -.036em; line-height: 1.16; }
+.wa-channel-number { margin-top: 7px; font-size: .9rem; font-variant-numeric: tabular-nums; }
+.wa-channel-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(10px, 1.8cqw, 18px); }
+.wa-channel-metric { display: grid; justify-items: start; align-content: start; gap: 9px; padding: clamp(13px, 2cqw, 20px); }
+.wa-metric-heading { display: flex; align-items: center; gap: 10px; }
+.wa-metric-heading h2, .wa-channel-workflow h2 { margin: 0; font-size: 1rem; letter-spacing: -.017em; }
+.wa-channel-metric p, .wa-channel-workflow p { margin: 0; font-size: .81rem; line-height: 1.5; }
+.wa-channel-workflow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 22px; padding: clamp(15px, 2.4cqw, 24px); }
+.wa-channel-workflow p { margin-top: 5px; }
+.wa-channel-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.wa-channel-actions .btn { min-height: 42px; }
+@container (width < 555px) {
+  .wa-channel-metrics { grid-template-columns: minmax(0, 1fr); }
+  .wa-channel-metric { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .wa-channel-metric p { grid-column: 1 / -1; }
+}
+@container (width < 365px) {
+  .wa-channel-header { grid-template-columns: auto minmax(0, 1fr); gap: 8px 12px; }
+  .wa-channel-header > .badge { grid-column: 2; justify-self: start; }
+  .wa-channel-actions, .wa-channel-actions .btn { width: 100%; }
+}
 .admin-connection-pending { display: flex; align-items: flex-start; gap: 10px; padding-top: 16px; color: var(--admin-muted); font-size: .875rem; line-height: 1.6; }
 .admin-connection-pending svg { flex: 0 0 auto; margin-top: 3px; }
 dialog:has(.admin-dialog-head) { width: min(calc(100% - 28px), 650px); border-radius: 15px; box-shadow: 0 28px 90px rgb(15 30 45 / .22); }

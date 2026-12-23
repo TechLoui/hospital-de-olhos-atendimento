@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { applyAction, can, dispatchAvailable, getVisibleConversations, getVisibleLeads, initialState } from '../src/operations.js';
+import { applyAction, can, dispatchAvailable, getVisibleConversations, getVisibleLeads, initialState, isObservedEntry } from '../src/operations.js';
 import { normalizeInboundMedia } from './whatsapp.mjs';
 import { applyAutomationAction, attachLeadClassification, classifyText, normalizeAutomation } from '../src/automation.js';
 import { applyQuickReplyAction } from '../src/quick-replies.js';
@@ -112,7 +112,7 @@ function jpegBytes(photo) {
   return bytes;
 }
 
-export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, renewAfterMs = 60_000, readCacheMs = 1000, classifier, routeIntake, automaticTyping = false } = {}) {
+export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, renewAfterMs = 60_000, readCacheMs = 1000, classifier, routeIntake, automaticTyping = false, automaticIntakeReplies = true } = {}) {
   const meta = db.doc('hospitalOperations/main');
   const collection = (name) => meta.collection(name);
   const users = collection('users');
@@ -265,7 +265,10 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
     return db.runTransaction(async transaction => {
       const metadata = requireMetadata(await transaction.get(meta));
       if (metadata.whatsappChannel?.mode === mode && (metadata.whatsappChannel.transport ?? 'meta') === transport) return metadata.whatsappChannel;
-      const channel = { mode, transport, generation: randomUUID(), changedAt: iso(clock()) };
+      const changedAt = iso(clock());
+      const operationalSince = mode === 'active' && metadata.whatsappChannel?.mode === 'observe'
+        ? changedAt : metadata.whatsappChannel?.operationalSince;
+      const channel = { mode, transport, generation: randomUUID(), changedAt, ...(operationalSince && { operationalSince }) };
       transaction.update(meta, { whatsappChannel: channel, revision: metadata.revision + 1 });
       return channel;
     });
@@ -607,7 +610,9 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
       const numeric = /^[1-9]\d?$/.test(body) ? Number(body) : 0;
       const selectedId = explicitId || metadata.flow.options[numeric - 1]?.id;
       const media = normalizeInboundMedia(action.media);
-      const newIntake = maySend && !existing && Date.parse(inboundAt) > now - DAY;
+      const observedReturn = existing && isObservedEntry(state, existing);
+      const newIntake = maySend && (!existing || (observedReturn && inboundAt >= metadata.whatsappChannel.operationalSince))
+        && Date.parse(inboundAt) > now - DAY;
       if (routeIntake && inferredId === undefined && newIntake && !selectedId && !numeric && !media && body) {
         return { plan: intakePlan(state) };
       }
@@ -637,7 +642,7 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
       };
       transaction.create(eventRef, { receivedAt: at });
 
-      if (newIntake && !activePending && !optionId) {
+      if (automaticIntakeReplies && newIntake && !activePending && !optionId) {
         transaction.set(recipientRef, {
           storedAt: at, text: body || 'Mensagem recebida.', at: inboundAt, ...(media && { media }),
           ...(pendingMessages.length && { previousMessages: pendingMessages }),
@@ -659,16 +664,19 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
         at,
         whatsapp: {
           recipient, at: inboundAt, existingConversationId: existing?.id,
+          resumeObserved: Boolean(newIntake && observedReturn),
           ...(media && { media }),
-          firstMessages: !existing ? pendingMessages : [],
+          firstMessages: !existing || observedReturn ? pendingMessages : [],
         },
       });
       const subject = matchingConversation(next.conversations, recipient, phone);
       if (inferred) {
         subject.intakeOptionId = inferred.id;
-        const department = state.departments.find(item => item.id === subject.departmentId);
-        transaction.create(outbox.doc(randomUUID()), outboxData('text', recipient,
-          `Recebemos sua mensagem. Encaminhamos seu atendimento para ${department.name}.`, at, responseFields));
+        if (automaticIntakeReplies) {
+          const department = state.departments.find(item => item.id === subject.departmentId);
+          transaction.create(outbox.doc(randomUUID()), outboxData('text', recipient,
+            `Recebemos sua mensagem. Encaminhamos seu atendimento para ${department.name}.`, at, responseFields));
+        }
       }
       if (ownership) {
         subject.threadOwned = ownership.owned;

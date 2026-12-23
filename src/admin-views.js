@@ -407,7 +407,7 @@ function dateLabel(date) {
 
 function reports(state, { reportDays }) {
   const report = getMetrics(state, reportDays);
-  const observing = state.whatsapp?.mode === 'observe';
+  const observing = state.whatsapp?.mode === 'observe' || report.observed > 0;
   const showQueue = !observing || report.queued > report.observed;
   const maxValue = Math.max(1, ...report.daily.flatMap((day) => [day.received, day.closed]));
   const scale = Math.max(1, Math.ceil(maxValue / 4));
@@ -460,10 +460,11 @@ const deviceSteps = [
 ];
 
 function whatsapp(state) {
-  const mode = state.whatsapp?.mode;
+  const channel = state.whatsapp ?? {};
+  if (channel.transport !== 'device') return cloudWhatsApp(state, channel);
   const device = state.integrations?.device ?? {};
   const connected = device.status === 'connected';
-  const observe = mode === 'observe';
+  const observe = channel.mode === 'observe';
   const status = connected ? 'Aparelho vinculado' : 'Aguardando pareamento';
   return `<header class="page-head admin-whatsapp-connect whatsapp-link-card">
       <h1 class="sr-only">WhatsApp Business</h1>
@@ -483,6 +484,46 @@ function whatsapp(state) {
       </div>`)}
       ${guide('No celular do hospital', 'phone-check', deviceSteps)}
     </div>`;
+}
+
+function cloudWhatsApp(state, channel) {
+  const observed = channel.mode === 'observe';
+  const sending = channel.configured && !observed;
+  const automatic = sending && channel.automaticIntakeReplies !== false;
+  const method = state.automationCapabilities?.intakeRouting;
+  const smart = method === 'deepseek' || method === 'rules';
+  const destination = state.departments.find(item => item.id === state.flow?.fallbackDepartmentId)?.name ?? 'fila padrão';
+  const metrics = [
+    ['inbox', 'Recebimento', channel.connected ? 'Confirmado' : channel.configured ? 'Aguardando mensagem' : 'Sem conexão',
+      channel.connected ? 'green' : 'gray',
+      channel.lastInboundAt ? `Última entrada em ${fmtDate(channel.lastInboundAt)}` : 'As mensagens entram pela API oficial.'],
+    ['send', 'Respostas da equipe', sending ? 'Habilitadas' : 'Pausadas', sending ? 'green' : 'amber',
+      sending ? 'Responda pela Caixa de entrada dentro da janela de atendimento.' : 'O painel pode receber mensagens em modo de observação.'],
+    ['sparkles', 'Triagem inicial', method === 'deepseek' ? 'DeepSeek' : method === 'rules' ? 'Palavras-chave' : 'Menu e fila padrão',
+      sending && smart ? 'green' : 'gray',
+      sending && smart ? 'Identifica o assunto e encaminha novas conversas.' : 'O administrador pode testar frases e conferir o setor.'],
+  ];
+  return `<section class="wa-overview" aria-label="WhatsApp Business">
+    <header class="wa-channel-header">
+      ${visualMark('whatsapp', 'jade', 25)}
+      <div class="wa-channel-heading"><p>Meta · Cloud API</p><h1>WhatsApp do hospital</h1>
+        <div class="wa-channel-number">${esc(channel.displayPhone || state.integrations?.meta?.displayPhoneNumber || 'Número de atendimento')}</div></div>
+      ${channel.connected ? badge(observed ? 'Em observação' : 'Conectado', observed ? 'amber' : 'green')
+        : badge(channel.configured ? 'Configurado' : 'Não configurado', 'gray')}
+    </header>
+    <div class="wa-channel-metrics">${metrics.map(([glyph, title, value, tone, detail]) => `
+      <article class="wa-channel-metric"><div class="wa-metric-heading">${visualMark(glyph, tone === 'amber' ? 'sand' : 'jade', 19)}<h2>${esc(title)}</h2></div>
+        ${badge(value, tone)}<p>${esc(detail)}</p></article>`).join('')}</div>
+    <section class="wa-channel-workflow">
+      <div><h2>Pré-atendimento pelo WhatsApp</h2>
+        <p>${automatic ? 'As mensagens iniciais e o menu são enviados pela Meta.'
+          : `Envios automáticos pausados. Mensagens sem destino claro entram em ${esc(destination)}.`}</p></div>
+      <div class="wa-channel-actions">
+        <button type="button" class="btn btn-secondary" data-page="automation">${icon('sparkles', 16)} Testar encaminhamento</button>
+        <button type="button" class="btn btn-primary" data-page="inbox">${icon('inbox', 16)} Abrir caixa de entrada</button>
+      </div>
+    </section>
+  </section>`;
 }
 
 const preferenceTabs = [

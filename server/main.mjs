@@ -119,9 +119,11 @@ export function start(env = process.env) {
   const tokenRotation = transport === 'meta' && env.META_EMBEDDED_SIGNUP_ENABLED !== 'true' ? createMetaTokenRotation({ env, db }) : undefined;
   const accessTokenProvider = env.META_EMBEDDED_SIGNUP_ENABLED === 'true' ? metaConnection?.getAccessToken : tokenRotation?.getAccessToken;
   const campaigns = transport === 'meta' ? createCampaigns({ env, db, getAccessToken: accessTokenProvider ?? (() => env.META_ACCESS_TOKEN) }) : undefined;
+  const automaticIntakeReplies = env.WHATSAPP_AUTOMATIC_INTAKE_REPLIES !== 'false';
   const store = createStore(db, { classifier,
     routeIntake: env.WHATSAPP_INTAKE_ROUTING_ENABLED === 'true' ? createIntakeRouter(classifier) : undefined,
     automaticTyping: env.WHATSAPP_AUTOMATIC_TYPING === 'true',
+    automaticIntakeReplies,
   });
   const accounts = createAccounts(auth, store, env);
   const mediaClient = whatsapp ? createWhatsAppClient({ ...whatsapp, accessTokenProvider }) : undefined;
@@ -178,6 +180,8 @@ export function start(env = process.env) {
     mediaClient,
     classifier,
     automationCapabilities: getAutomationCapabilities(env),
+    automaticIntakeReplies,
+    metaDisplayPhone: whatsapp && (env.META_DISPLAY_PHONE_NUMBER ?? '').trim(),
     metaConnection,
     campaigns,
   });

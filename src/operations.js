@@ -73,7 +73,10 @@ export function getVisibleConversations(state) {
 }
 
 export function isObservedEntry(state, conversation) {
-  return state.whatsapp?.mode === 'observe' && conversation.channel === 'whatsapp' && conversation.status === 'queued';
+  if (conversation.channel !== 'whatsapp' || conversation.status !== 'queued') return false;
+  const channel = state.whatsappChannel ?? state.whatsapp;
+  return channel?.mode === 'observe' || Boolean(channel?.operationalSince
+    && (conversation.lastInboundAt ?? conversation.createdAt) < channel.operationalSince);
 }
 
 export function getVisibleLeads(state) {
@@ -123,7 +126,7 @@ function assign(state, conversation, user, at, manual = false) {
 
 function dispatchQueue(state, at) {
   const waiting = state.conversations
-    .filter((item) => item.status === 'queued')
+    .filter((item) => item.status === 'queued' && !isObservedEntry(state, item))
     .sort((left, right) => (left.queuedAt ?? left.createdAt).localeCompare(right.queuedAt ?? right.createdAt));
 
   for (const conversation of waiting) {
@@ -178,6 +181,11 @@ function receive(state, action, at, whatsapp) {
     ? state.conversations.find((item) => item.id === whatsapp.existingConversationId && item.status !== 'closed')
     : digits && state.conversations.find((item) => item.status !== 'closed' && item.phone?.replace(/\D/g, '') === digits);
   if (existing) {
+    if (whatsapp?.resumeObserved) {
+      existing.departmentId = department.id;
+      existing.queuedAt = at;
+      existing.messages.push(...firstMessages);
+    }
     existing.messages.push(message);
     if (whatsapp) {
       existing.recipient = whatsapp.recipient;

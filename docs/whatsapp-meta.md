@@ -136,6 +136,8 @@ O servidor implantado usa a variável privada `META_CHANNEL_MODE`, com os valore
 
 Em `observe`, os recebimentos assinados continuam sendo registrados, com deduplicação, texto e metadados de anexos, e podem entrar na fila. O servidor não cria menus nem novos jobs de resposta, rejeita respostas humanas e não inicia o worker de envios. Cada mudança de modo grava uma nova geração; ao voltar a processar, os jobs pendentes de gerações anteriores são cancelados, evitando sua reprodução tardia. Uma requisição de envio já em andamento não pode ser recolhida: drenar os envios antes de uma mudança planejada.
 
+Em `active`, `WHATSAPP_AUTOMATIC_INTAKE_REPLIES=false` pausa o menu e a confirmação automática da triagem. A equipe pode responder pela Cloud API dentro da janela de atendimento. A IA continua selecionando a fila e, quando o destino não é claro, o atendimento entra no departamento padrão. As conversas abertas em observação continuam visíveis e voltam à fila operacional quando o contato envia uma nova mensagem.
+
 Sequência da conexão, com o estado registrado:
 
 1. **Concluído:** implantar o servidor em `observe` antes da troca de credenciais e da assinatura real; saúde HTTP 200 e modo/geração confirmados.

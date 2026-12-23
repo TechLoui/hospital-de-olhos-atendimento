@@ -178,6 +178,41 @@ test('an automatic reply checks the channel again after showing the typing indic
   assert.equal(db.collectionRows(`${root}/whatsappOutbox`)[0].status, 'cancelled');
 });
 
+test('Meta cutover routes new and returning contacts without sending automatic messages', async () => {
+  let now = Date.parse('2026-12-20T13:00:00Z');
+  const db = firestoreFixture();
+  const store = createStore(db, {
+    now: () => now,
+    automaticIntakeReplies: false,
+    routeIntake: async message => message.includes('exame') ? 'menu-exames' : null,
+  });
+  await store.init(bootstrap);
+  await store.configureChannelMode('observe');
+  await store.act('system', inbound('wamid.previous'));
+  const before = (await store.read(bootstrap.id)).conversations[0];
+  now += 60_000;
+  const channel = await store.configureChannelMode('active');
+  assert.equal(channel.operationalSince, new Date(now).toISOString());
+  const greetingPhone = '5564900000001';
+  now += 1_000;
+  await store.act('system', inbound('wamid.greeting', { recipient: greetingPhone, phone: greetingPhone }));
+  let state = await store.read(bootstrap.id);
+  assert.equal(state.conversations.find(item => item.recipient === greetingPhone).departmentId, state.flow.fallbackDepartmentId);
+  await store.act('system', inbound('wamid.return', { text: 'Quero marcar um exame' }));
+  state = await store.read(bootstrap.id);
+  const returned = state.conversations.find(item => item.id === before.id);
+  assert.equal(returned.departmentId, 'exames');
+  assert.equal(returned.lastInboundAt, new Date(now).toISOString());
+  assert.equal(returned.intakeOptionId, 'menu-exames');
+  assert.equal(db.collectionRows(`${root}/whatsappOutbox`).length, 0);
+
+  await store.act(bootstrap.id, { type: 'claim', id: returned.id });
+  await store.act(bootstrap.id, { type: 'reply', id: returned.id, text: 'Resposta da equipe' });
+  const jobs = db.collectionRows(`${root}/whatsappOutbox`);
+  assert.equal(jobs.length, 1);
+  assert.match(jobs[0].body, /Resposta da equipe/);
+});
+
 test('support reports queue once to the fixed contact and stop when the messaging window expires', async () => {
   let now = Date.parse('2026-12-10T14:00:00Z');
   const db = firestoreFixture();
