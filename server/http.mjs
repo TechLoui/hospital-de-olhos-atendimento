@@ -6,6 +6,7 @@ import { can, currentUser, getVisibleConversations, getVisibleLeads } from '../s
 import { HttpError, normalizeEmail, sessionMs } from './accounts.mjs';
 import { normalizeAutomation } from '../src/automation.js';
 import { visibleQuickReplies } from '../src/quick-replies.js';
+import { accountThemes } from '../src/account-profile.js';
 
 const contentTypes = {
   '.html': 'text/html; charset=utf-8',
@@ -66,7 +67,7 @@ async function jsonBody(req, limit) {
 }
 
 function publicProfile(user, includeEmail) {
-  const { email, avatarVersion, mustChangePassword, notificationsReadAt, ...visible } = user;
+  const { email, avatarVersion, mustChangePassword, notificationsReadAt, accountTheme, ...visible } = user;
   return {
     ...visible,
     ...(includeEmail && { email }),
@@ -80,7 +81,10 @@ function userFacingState(state, whatsappConfigured) {
   const managesUsers = can(state, 'manageUsers');
   const users = state.users.filter(user => managesUsers || user.id === actor.id
     || (actor.role === 'supervisor' && user.departmentIds.some(id => actor.departmentIds.includes(id))))
-    .map(user => publicProfile(user, managesUsers || user.id === actor.id));
+    .map(user => ({
+      ...publicProfile(user, managesUsers || user.id === actor.id),
+      ...(user.id === actor.id && accountThemes.includes(user.accountTheme) && { accountTheme: user.accountTheme }),
+    }));
   if (actor.mustChangePassword) {
     return {
       mode: 'production',
@@ -453,6 +457,11 @@ export function createHospitalServer({ store, accounts, webhook, device, deviceT
       throw new HttpError(403, 'Origem não permitida.');
     }
     if (req.method === 'GET' && pathname === '/api/config') return sendJson(res, 200, { mode: 'production' });
+    if (['GET', 'HEAD'].includes(req.method) && pathname === '/api/profile/default-photo') {
+      const asset = await readFile(resolve(staticRoot, 'brand/hospital-profile.png'));
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': asset.length, 'Cache-Control': 'public, max-age=3600' });
+      return res.end(req.method === 'HEAD' ? undefined : asset);
+    }
     if (req.method === 'POST' && pathname === '/api/logout') {
       const cookie = getCookie(req);
       await accounts.logout?.(cookie);
@@ -619,6 +628,12 @@ export function createHospitalServer({ store, accounts, webhook, device, deviceT
     if (req.method === 'POST' && pathname === '/api/profile/photo') {
       const { data } = await jsonBody(req, 170 * 1024);
       await store.setProfilePhoto(profile.id, profilePhoto(data));
+      return sendJson(res, 200, { state: project(await store.read(profile.id, { sessionId: profile.sessionId })) });
+    }
+    if (req.method === 'POST' && pathname === '/api/profile/preferences') {
+      const { theme } = await jsonBody(req, 1024);
+      if (!accountThemes.includes(theme)) throw badInput();
+      await store.setAccountTheme(profile.id, theme);
       return sendJson(res, 200, { state: project(await store.read(profile.id, { sessionId: profile.sessionId })) });
     }
     if (req.method === 'POST' && pathname === '/api/notifications/read') {

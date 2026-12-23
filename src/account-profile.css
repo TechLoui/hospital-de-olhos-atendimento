@@ -46,6 +46,8 @@
   box-shadow: 0 8px 22px #081a3070;
 }
 .account-avatar .avatar { border-radius: 20px; font-size: 1.45rem; }
+.avatar.account-brand-avatar { background: #fff; }
+.account-brand-avatar img { width: 100%; height: 100%; object-fit: contain; }
 .account-avatar-preview { display: block; object-fit: cover; }
 .account-photo-picker {
   position: absolute;
@@ -67,6 +69,7 @@
 .account-identity-copy { display: grid; justify-items: start; gap: 5px; min-width: 0; }
 .account-identity-copy strong { overflow-wrap: anywhere; font-size: clamp(1.35rem, 4vw, 1.875rem); font-weight: 660; line-height: 1.14; letter-spacing: -.04em; }
 .account-email { color: #d9e6ef; overflow-wrap: anywhere; font-size: .8125rem; }
+.account-identity-tags { display: flex; flex-wrap: wrap; gap: 5px; }
 .account-role {
   display: inline-flex;
   gap: 5px;
@@ -107,8 +110,35 @@
 .account-photo-edit .btn:disabled { opacity: .6; }
 
 .account-body { display: grid; gap: 20px; padding: 23px 25px 22px; }
-.account-presence { display: grid; gap: 8px; }
-.account-presence fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.account-presence, .account-theme { display: grid; gap: 8px; }
+.account-presence fieldset, .account-theme fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.account-theme { padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+.account-theme-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.account-theme-save { min-height: 39px; padding: 6px 11px; border-radius: 10px; }
+.account-theme-option {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 45px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-soft);
+  color: var(--muted);
+  font-weight: 600;
+  font-size: .78rem;
+  cursor: pointer;
+}
+.account-theme-option svg { flex: 0 0 auto; }
+.account-theme-option:hover { background: var(--surface-hover); }
+.account-theme-option:has(input:checked) {
+  border-color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 9%, var(--surface));
+  color: var(--ink);
+}
+.account-theme-option:focus-within { outline: 2px solid var(--blue); outline-offset: 2px; }
 .account-section-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 13px; }
 .account-section-head h3 { margin: 0; font-size: 1.03rem; font-weight: 660; letter-spacing: -.02em; }
 .account-presence-save { min-height: 39px; min-width: 76px; padding: 6px 11px; border-radius: 10px; }

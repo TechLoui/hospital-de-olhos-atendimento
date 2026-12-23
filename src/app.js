@@ -5,6 +5,7 @@ import { getAdminLeadResults, renderAdmin, renderAdminModal, renderLeadTransferO
 import { renderDashboard } from './dashboard.js';
 import { discoverProduction, productionClient, watchProductionState } from './production-client.js';
 import { renderAccountProfile, renderLogin, renderPasswordDialog, renderPasswordGate, renderPasswordReset, renderStartup } from './login.js';
+import { accountAvatar, accountThemes } from './account-profile.js';
 import { applyAutomationAction, classifyText, normalizeAutomation } from './automation.js';
 import { renderAutomation, renderAutomationModal } from './automation-views.js';
 import { createPageMotion, sectionMark, visualMark } from './page-identity.js';
@@ -54,24 +55,30 @@ const sectionNavigation = createSectionNavigation({ reducedMotion: () => reduced
 const sidebarKey = 'ho-sidebar-collapsed';
 let sidebarCollapsed = false;
 try { sidebarCollapsed = localStorage.getItem(sidebarKey) === 'true'; } catch {}
-const themeOptions = ['system', 'light', 'dark'];
 const themeLabel = { system: 'Automático', light: 'Claro', dark: 'Escuro' };
 const themeGlyph = {
   system: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
   light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4"/>',
   dark: '<path d="M20.7 14.4A8.9 8.9 0 1 1 9.6 3.3a7.1 7.1 0 0 0 11.1 11.1Z"/>',
 };
-let themePreference = 'system';
+let deviceTheme = 'system';
+let savingTheme = false;
 try {
   const saved = localStorage.getItem(themeKey);
-  if (themeOptions.includes(saved)) themePreference = saved;
+  if (accountThemes.includes(saved)) deviceTheme = saved;
 } catch {}
 
+function selectedTheme() {
+  const accountTheme = state && !state.mustChangePassword && currentUser(state)?.accountTheme;
+  return accountThemes.includes(accountTheme) ? accountTheme : deviceTheme;
+}
+
 function themeButtonContent() {
-  return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${themeGlyph[themePreference]}</svg>`;
+  return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${themeGlyph[selectedTheme()]}</svg>`;
 }
 
 function applyTheme() {
+  const themePreference = selectedTheme();
   const dark = themePreference === 'dark' || (themePreference === 'system' && systemTheme.matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.documentElement.dataset.themePreference = themePreference;
@@ -84,10 +91,30 @@ function applyTheme() {
   }
 }
 
-function cycleTheme() {
-  themePreference = themeOptions[(themeOptions.indexOf(themePreference) + 1) % themeOptions.length];
-  try { localStorage.setItem(themeKey, themePreference); } catch {}
+async function changeTheme(theme) {
+  if (!accountThemes.includes(theme)) throw new Error('Selecione um tema válido.');
+  if (state && !state.mustChangePassword && currentUser(state)) {
+    if (isProduction()) await syncProduction(() => productionClient.saveAccountTheme(theme));
+    else {
+      currentUser(state).accountTheme = theme;
+      saveDemoState();
+    }
+  } else {
+    deviceTheme = theme;
+    try { localStorage.setItem(themeKey, theme); } catch {}
+  }
   applyTheme();
+}
+
+async function cycleTheme() {
+  if (savingTheme) return;
+  savingTheme = true;
+  try {
+    const theme = accountThemes[(accountThemes.indexOf(selectedTheme()) + 1) % accountThemes.length];
+    await changeTheme(theme);
+  } catch (error) {
+    if (!handleAuthError(error)) notify(error.message, true);
+  } finally { savingTheme = false; }
 }
 
 systemTheme.addEventListener('change', applyTheme);
@@ -215,7 +242,7 @@ window.addEventListener('hashchange', () => {
 window.addEventListener('storage', e => {
   if (e.key === sidebarKey) { sidebarCollapsed = e.newValue === 'true'; syncNavigation(); }
   if (e.key === themeKey) {
-    themePreference = themeOptions.includes(e.newValue) ? e.newValue : 'system';
+    deviceTheme = accountThemes.includes(e.newValue) ? e.newValue : 'system';
     applyTheme();
   }
   if (runtime === 'demo' && e.key === key) {
@@ -542,7 +569,7 @@ function sidebar(actor,queued) {
       <button class="theme-toggle sidebar-theme" type="button" data-action="theme-toggle"></button>
       ${can(state,'manageSettings') ? `<button class="channel-card" data-page="whatsapp" aria-label="WhatsApp Business: ${channelStatus}" title="WhatsApp Business: ${channelStatus}"><span class="channel-icon">${icon('whatsapp',19)}</span><span><strong>WhatsApp Business</strong><small class="${state.whatsapp?.connected ? 'channel-connected' : ''}"><i></i> ${channelStatus}</small></span>${icon('chevron',14)}</button>` : ''}
       ${actor.role === 'admin' ? `<button class="side-support" type="button" data-action="modal" data-modal="support-report" aria-label="Reportar problema" title="Reportar problema">${icon('flag',17)}<span>Reportar problema</span></button>` : ''}
-      <button class="side-profile" data-action="modal" data-modal="profile" aria-label="Minha conta: ${esc(actor.name)}" title="Minha conta">${avatar(actor.name,35,actor.avatarUrl)}<span><strong>${esc(actor.name)}</strong>${profileLabel}</span>${icon('chevron-down',15)}</button>
+      <button class="side-profile" data-action="modal" data-modal="profile" aria-label="Minha conta: ${esc(actor.name)}" title="Minha conta">${accountAvatar(actor.name,35,actor.avatarUrl)}<span><strong>${esc(actor.name)}</strong>${profileLabel}</span>${icon('chevron-down',15)}</button>
     </div>
   </aside>`;
 }
@@ -740,7 +767,7 @@ function render(preserveSearch = false) {
             <button class="icon-button theme-toggle" type="button" data-action="theme-toggle"></button>
             <button class="icon-button notification" type="button" aria-label="${unread ? `Ver notificações, ${unread} não lidas` : 'Ver notificações'}" data-action="modal" data-modal="notifications">${icon('bell',20)}${unread ? `<small class="header-unread" aria-hidden="true">${unread > 9 ? '9+' : unread}</small>` : ''}</button>
           </div>
-          <button class="top-profile" type="button" aria-label="Abrir minha conta: ${esc(actor.name)}, ${esc(roleText[actor.role])}" data-action="modal" data-modal="profile">${avatar(actor.name,34,actor.avatarUrl)}<span class="top-account-label"><strong>${esc(actor.name.split(' ')[0])}</strong><small>${esc(roleText[actor.role])}</small></span>${icon('chevron-down',14)}</button>
+          <button class="top-profile" type="button" aria-label="Abrir minha conta: ${esc(actor.name)}, ${esc(roleText[actor.role])}" data-action="modal" data-modal="profile">${accountAvatar(actor.name,34,actor.avatarUrl)}<span class="top-account-label"><strong>${esc(actor.name.split(' ')[0])}</strong><small>${esc(roleText[actor.role])}</small></span>${icon('chevron-down',14)}</button>
         </div>
       </header>
       ${isProduction() ? `<div class="connection-notice" data-connection-notice role="status"${connection === 'live' ? ' hidden' : ''}>${icon('info', 18)}<div><strong>${connection === 'connecting' ? 'Sincronizando a central' : 'Reconectando à central'}</strong><p>Os dados podem estar desatualizados. Seus rascunhos continuam nesta aba.</p></div><button type="button" class="btn btn-secondary" data-action="refresh-connection"${reconnectBusy ? ' disabled' : ''}>Atualizar agora</button></div>` : ''}
@@ -875,6 +902,7 @@ function acceptProductionState(next) {
     if (next.revision === previous.revision && previous.mustChangePassword === next.mustChangePassword) return false;
   }
   state = { ...next, mode: 'production' };
+  applyTheme();
   const oldActor = previous && currentUser(previous);
   const newActor = currentUser(state);
   const accessChanged = oldActor && (!sameActor || oldActor.role !== newActor.role || next.mustChangePassword
@@ -1231,10 +1259,10 @@ async function setProfilePhoto(data) {
   if (modal.open && modal.dataset.view === 'profile') {
     const actor = currentUser(state);
     const form = modal.querySelector('[data-form="profile-photo"]');
-    form.querySelector('[data-profile-avatar]').innerHTML = avatar(actor.name, 72, actor.avatarUrl);
+    form.querySelector('[data-profile-avatar]').innerHTML = accountAvatar(actor.name, 72, actor.avatarUrl);
     resetProfilePhotoSelection(form);
   }
-  notify(data ? 'Foto do perfil atualizada.' : 'Foto do perfil removida.');
+  notify(data ? 'Foto do perfil atualizada.' : 'Foto padrão do hospital restaurada.');
 }
 
 function wizardSteps(form) {
@@ -1325,7 +1353,10 @@ function openModal(name,id,approved = false) {
   let html;
   if (name === 'profile') {
     const actor = currentUser(state);
-    html = renderAccountProfile(actor, roleText[actor.role], isProduction() ? undefined : state.users);
+    html = renderAccountProfile(actor, roleText[actor.role], isProduction() ? undefined : state.users, {
+      theme: selectedTheme(),
+      departments: state.departments.filter(department => actor.departmentIds?.includes(department.id)).map(department => department.name),
+    });
   }
   else if (isProduction() && name === 'password-change') html = renderPasswordDialog();
   else if (name === 'notifications' || name === 'inbox-notices') html = renderNotifications(name === 'inbox-notices');
@@ -1501,7 +1532,7 @@ document.addEventListener('click', async e => {
   if (action === 'keep-editing' || action === 'discard-edits') { resolveLeave(action === 'discard-edits'); return; }
   if (action === 'retry-startup') { await boot(); return; }
   if (action === 'logout') { await signOut(); return; }
-  if (action === 'theme-toggle') { cycleTheme(); return; }
+  if (action === 'theme-toggle') { await cycleTheme(); return; }
   if (action === 'auth-password-toggle') { toggleAuthPassword(target); return; }
   if (action === 'password-reset-screen' || action === 'login-screen') {
     if (!isProduction() || state || target.form?.dataset.busy) return;
@@ -1920,6 +1951,7 @@ document.addEventListener('submit', async e => {
     },
     profile: async () => { await update({type:'switchUser',id}); switchProfile = true; return 'Perfil de demonstração atualizado.'; },
     presence: async () => { await update({type:'setPresence',status:v.status}); return 'Disponibilidade atualizada.'; },
+    'profile-theme': async () => { await changeTheme(v.theme); return 'Tema do perfil atualizado.'; },
     user: async () => { await update({type:'saveUser',user:{...v,capacity:v.capacity ? Number(v.capacity) : undefined,active:v.active === 'true',departmentIds:fd.getAll('departmentIds')}}); return 'Usuário salvo.'; },
     department: async () => { await update({type:'saveDepartment',department:{...v,active:v.active === 'true'}}); return 'Departamento salvo.'; },
     category: async () => { await update({type:'saveCategory',category:{...v,active:v.active === 'true'}}); return 'Motivo salvo.'; },
@@ -2001,8 +2033,8 @@ document.addEventListener('submit', async e => {
     if (['testClassification', 'testIntake', 'draftMessage'].includes(kind)) { delete form.dataset.edited; return; }
     formEdits.saved(form);
     delete form.dataset.edited;
-    if (kind === 'presence' && form.matches('[data-current-presence]') && modal.open && modal.contains(form)) {
-      form.dataset.currentPresence = currentUser(state).status;
+    if (['presence', 'profile-theme'].includes(kind) && modal.open && modal.contains(form)) {
+      if (kind === 'presence') form.dataset.currentPresence = currentUser(state).status;
       render();
       profileSaveComplete = true;
       if (message) notify(message);
@@ -2028,7 +2060,7 @@ document.addEventListener('submit', async e => {
     if (form.matches('[data-current-presence]')) syncProfilePresence(form);
     else if (submit) submit.disabled = false;
     if (profileSaveComplete && modal.open && modal.contains(form)) {
-      const control = kind === 'profile-photo' ? form.elements.photo : form.querySelector('input[name="status"]:checked');
+      const control = kind === 'profile-photo' ? form.elements.photo : form.querySelector('input:checked');
       control?.focus({ preventScroll: true });
     }
     if (kind === 'reply' && epoch === sessionEpoch) {

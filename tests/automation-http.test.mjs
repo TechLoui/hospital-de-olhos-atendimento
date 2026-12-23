@@ -59,6 +59,27 @@ test('device pairing and its short-lived QR are restricted to the administrator 
   assert.equal((await request('/api/state', 'scope-supervisor')).data.state.integrations, undefined);
 });
 
+test('account theme is saved to the signed-in profile and hidden from other viewers', async context => {
+  const changes = [];
+  const { state, request } = await serverFixture(context, { store: {
+    setAccountTheme: async (id, theme) => {
+      changes.push({ id, theme });
+    },
+  } });
+  const member = state.users.find(user => user.id === 'scope-supervisor');
+  const admin = state.users.find(user => user.role === 'admin');
+  member.accountTheme = 'dark';
+  const path = '/api/profile/preferences';
+  assert.equal((await request(path, undefined, { theme: 'dark' })).status, 401);
+  assert.equal((await request(path, member.id, { theme: 'custom' })).status, 400);
+  const own = await request(path, member.id, { theme: 'dark', id: admin.id });
+  assert.equal(own.status, 200);
+  assert.deepEqual(changes, [{ id: member.id, theme: 'dark' }]);
+  assert.equal(own.data.state.users.find(user => user.id === member.id).accountTheme, 'dark');
+  const other = await request('/api/state', admin.id);
+  assert.equal(other.data.state.users.find(user => user.id === member.id).accountTheme, undefined);
+});
+
 test('saving distribution and response time updates only the preferences sent by each form', async context => {
   const { state, request } = await serverFixture(context, { store: {
     async act(id, action) {

@@ -671,23 +671,26 @@ test('concurrent lead routing has one winner and unresolved leads block retireme
   assert.equal(state.departments.find(item => item.id === department.id).active, false);
 });
 
-test('stores avatar bytes separately, syncs read notifications, and preserves both on a user edit', async () => {
+test('stores avatar bytes separately and preserves personal preferences on a user edit', async () => {
   const db = firestoreFixture();
   const store = createStore(db);
   await store.init(bootstrap);
   const data = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
   const photo = await store.setProfilePhoto(bootstrap.id, { data: data.toString('base64'), mime: 'image/jpeg' });
   const read = await store.markNotificationsRead(bootstrap.id);
+  await store.setAccountTheme(bootstrap.id, 'dark');
+  await assert.rejects(store.setAccountTheme(bootstrap.id, 'invalid'), { code: 'invalid_action' });
   await store.act(bootstrap.id, {
     type: 'saveUser',
-    user: { id: bootstrap.id, name: 'Novo nome', avatarVersion: 'ignorado', notificationsReadAt: 'ignorado' },
+    user: { id: bootstrap.id, name: 'Novo nome', avatarVersion: 'ignorado', notificationsReadAt: 'ignorado', accountTheme: 'light' },
   });
   const state = await store.read(bootstrap.id);
   const [user] = state.users;
-  assert.equal(state.revision, 4);
+  assert.equal(state.revision, 5);
   assert.equal(user.name, 'Novo nome');
   assert.equal(user.avatarVersion, photo.avatarVersion);
   assert.equal(user.notificationsReadAt, read.notificationsReadAt);
+  assert.equal(user.accountTheme, 'dark');
   assert.equal(user.mustChangePassword, false);
   assert.equal(Object.hasOwn(user, 'data'), false);
   assert.deepEqual(await store.getProfilePhoto(bootstrap.id), { data, mime: 'image/jpeg', version: photo.avatarVersion });

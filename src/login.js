@@ -1,5 +1,6 @@
-import { avatar, esc, icon, selectOptions } from './ui.js';
+import { esc, icon, selectOptions } from './ui.js';
 import { visualMark } from './page-identity.js';
+import { accountAvatar } from './account-profile.js';
 
 function authShell(title, description, content) {
   return `<main class="auth-page auth-page-glass" id="main" tabindex="-1">
@@ -91,7 +92,7 @@ function dialogHead(title, description) {
   </div>`;
 }
 
-export function renderAccountProfile(actor, role, demoUsers) {
+export function renderAccountProfile(actor, role, demoUsers, { theme = 'system', departments = [] } = {}) {
   const admin = actor.role === 'admin';
   const options = [
     { value: 'available', label: 'Disponível', detail: admin ? 'Pode assumir conversas' : 'Recebe novas conversas', icon: 'headset', tone: 'jade' },
@@ -109,7 +110,7 @@ export function renderAccountProfile(actor, role, demoUsers) {
     <form class="account-photo-form" data-form="profile-photo">
       <div class="account-identity">
         <div class="account-portrait">
-          <span class="account-avatar" data-profile-avatar>${avatar(actor.name, 72, actor.avatarUrl)}</span>
+          <span class="account-avatar" data-profile-avatar>${accountAvatar(actor.name, 72, actor.avatarUrl)}</span>
           <img class="account-avatar-preview" data-profile-photo-preview alt="Prévia da nova foto" hidden>
           <label class="account-photo-picker" title="Alterar foto do perfil">
             <input class="sr-only" type="file" name="photo" accept="image/jpeg,image/png,image/webp" aria-label="Alterar foto do perfil" required>
@@ -119,10 +120,13 @@ export function renderAccountProfile(actor, role, demoUsers) {
         <div class="account-identity-copy">
           <strong>${esc(actor.name)}</strong>
           ${actor.email ? `<span class="account-email">${esc(actor.email)}</span>` : ''}
-          <span class="account-role">${icon('shield', 13)}${esc(role)}</span>
+          <div class="account-identity-tags">
+            <span class="account-role">${icon('shield', 13)}${esc(role)}</span>
+            ${departments.map(name => `<span class="account-role">${esc(name)}</span>`).join('')}
+          </div>
         </div>
       </div>
-      <button class="account-remove-photo" type="button" data-action="remove-profile-photo"${actor.avatarUrl ? '' : ' hidden'}>Remover foto</button>
+      <button class="account-remove-photo" type="button" data-action="remove-profile-photo"${actor.avatarUrl ? '' : ' hidden'}>Usar foto padrão</button>
       <div class="account-photo-edit" data-profile-photo-edit hidden>
         <span class="account-photo-name" data-profile-photo-name></span>
         <button class="btn btn-primary" type="submit" disabled>${icon('check', 16)} Salvar foto</button>
@@ -132,6 +136,23 @@ export function renderAccountProfile(actor, role, demoUsers) {
     </form>
   </header>
   <div class="account-body">
+    <form class="account-theme" data-form="profile-theme">
+      <fieldset>
+        <legend class="sr-only">Aparência</legend>
+        <div class="account-section-head">
+          <h3>Aparência</h3>
+          <button class="btn btn-secondary account-theme-save" type="submit">Salvar tema</button>
+        </div>
+        <div class="account-theme-options">
+          ${[['system', 'Sistema', 'settings'], ['light', 'Claro', 'sun'], ['dark', 'Escuro', 'moon']].map(([value, label, glyph]) => `
+            <label class="account-theme-option">
+              <input class="sr-only" type="radio" name="theme" value="${value}"${value === theme ? ' checked' : ''}>
+              ${icon(glyph, 17)}<span>${label}</span>
+            </label>`).join('')}
+        </div>
+      </fieldset>
+      ${authFeedback()}
+    </form>
     <form class="account-presence" data-form="presence" data-current-presence="${status.value}">
       <fieldset aria-labelledby="account-presence-title">
         <legend class="sr-only">Disponibilidade</legend>
@@ -157,6 +178,7 @@ export function renderAccountProfile(actor, role, demoUsers) {
       </form>
     </details>` : `<div class="account-security">
       <button type="button" class="account-password" data-action="modal" data-modal="password-change">${visualMark('lock', 'blue', 17)} <span>Alterar senha</span>${icon('chevron', 15)}</button>
+      ${admin ? `<button type="button" class="account-password" data-action="modal" data-modal="user" data-id="${esc(actor.id)}">${icon('edit', 17)} <span>Editar cadastro</span></button>` : ''}
       <button type="button" class="account-signout" data-action="logout">${icon('logout', 17)} Sair da conta</button>
     </div>`}
   </div>`;

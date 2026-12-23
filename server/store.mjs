@@ -7,6 +7,7 @@ import { applyQuickReplyAction } from '../src/quick-replies.js';
 import { signedWhatsAppText } from '../src/message-signature.js';
 import { SUPPORT_WHATSAPP, supportMessage } from '../src/support-report.js';
 import { intakePlan } from './intake-routing.mjs';
+import { accountThemes } from '../src/account-profile.js';
 
 const DAY = 86_400_000;
 const MAX_PHOTO_BYTES = 512 * 1024;
@@ -932,6 +933,11 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
     });
   }
 
+  async function setAccountTheme(id, theme) {
+    if (!accountThemes.includes(theme)) invalid('Selecione um tema válido.');
+    return updateUserPreference(id, user => ({ ...user, accountTheme: theme }));
+  }
+
   async function getProfilePhoto(id) {
     if (!validId(id) || id === SYSTEM) return undefined;
     const photo = (await photos.doc(id).get()).data();
@@ -956,6 +962,6 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
     registerSession, getSession, endSession, renewPresence,
     configureChannelMode, publishDeviceConnection, queueSupportReport,
     classifyLead,
-    setProfilePhoto, getProfilePhoto, markNotificationsRead,
+    setProfilePhoto, getProfilePhoto, setAccountTheme, markNotificationsRead,
   };
 }

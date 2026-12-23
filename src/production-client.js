@@ -65,6 +65,7 @@ export const productionClient = {
   changePassword: (currentPassword, newPassword) => request('password', { currentPassword, newPassword }),
   resetPassword: (email) => request('password-reset', { email }),
   savePhoto: (data) => request('profile/photo', { data }),
+  saveAccountTheme: (theme) => request('profile/preferences', { theme }),
   readNotifications: () => request('notifications/read', {}),
   reportProblem: (report) => request('support/report', report),
   testClassification: (text) => request('automation/test', { text }),

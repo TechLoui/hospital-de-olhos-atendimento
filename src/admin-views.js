@@ -2,6 +2,7 @@ import { can, getMetrics, getVisibleLeads } from './operations.js';
 import { avatar, badge, esc, fmtDate, icon, icon3d, selectOptions, wizardForm } from './ui.js';
 import { departmentMark, visualMark } from './page-identity.js';
 import { departmentDependencies } from './processes.js';
+import { accountAvatar } from './account-profile.js';
 
 const roles = {
   admin: ['Administrador', 'purple', 'shield', 'Gerencia acessos, fluxos, canais e configurações da operação.'],
@@ -64,8 +65,8 @@ function table(headers, rows, emptyText) {
   </table></div>`;
 }
 
-function person(name, detail, photo) {
-  return `<div class="admin-person">${avatar(name, 34, photo)}<div><strong>${esc(name)}</strong>${detail ? `<small>${esc(detail)}</small>` : ''}</div></div>`;
+function person(name, detail, portrait = avatar(name, 34)) {
+  return `<div class="admin-person">${portrait}<div><strong>${esc(name)}</strong>${detail ? `<small>${esc(detail)}</small>` : ''}</div></div>`;
 }
 
 function emptyState(glyph, title, description = '', action = '') {
@@ -179,7 +180,7 @@ function team(state, { filters }) {
     const assigned = state.conversations.filter((item) => item.status === 'active' && item.agentId === user.id).length;
     const capacity = effectiveCapacity(state, user);
     return [
-      person(user.name, user.email, user.avatarUrl),
+      person(user.name, user.email, accountAvatar(user.name, 34, user.avatarUrl)),
       badge(...roles[user.role].slice(0, 2)),
       `<div class="admin-department-tags">${departments || (user.role === 'admin' ? '<span>Todos os departamentos</span>' : '—')}</div>`,
       user.active ? badge(...presence[user.status]) : badge('Acesso suspenso', 'red'),

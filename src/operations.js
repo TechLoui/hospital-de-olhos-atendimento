@@ -304,7 +304,7 @@ function saveUser(state, draft, at, allowCreateWithId) {
     fail('Selecione apenas departamentos ativos.');
   }
   const preferences = Object.fromEntries(
-    ['mustChangePassword', 'avatarVersion', 'notificationsReadAt']
+    ['mustChangePassword', 'avatarVersion', 'notificationsReadAt', 'accountTheme']
       .filter((key) => Object.hasOwn(previous ?? {}, key))
       .map((key) => [key, previous[key]]),
   );

@@ -8,7 +8,7 @@ const port = Number(process.env.PORT || 4173);
 createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
-    const aliases = { '/privacidade': '/legal/privacidade.html', '/exclusao': '/legal/exclusao.html' };
+    const aliases = { '/privacidade': '/legal/privacidade.html', '/exclusao': '/legal/exclusao.html', '/api/profile/default-photo': '/brand/hospital-profile.png' };
     const pathname = decodeURIComponent(url.pathname);
     const path = Object.hasOwn(aliases, pathname) ? aliases[pathname] : pathname;
     const file = resolve(root, path === '/' ? 'index.html' : path.startsWith('/src/') ? '.' + path : 'public' + path);

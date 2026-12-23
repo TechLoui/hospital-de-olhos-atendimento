@@ -1,5 +1,6 @@
 
 import { currentUser, getVisibleConversations, can, isObservedEntry } from './operations.js';
+import { accountAvatar } from './account-profile.js';
 import { icon, icon3d, esc, avatar, selectOptions, fmtDate, fmtTime, wizardForm } from './ui.js';
 import { departmentMark, sectionMark, visualMark } from './page-identity.js';
 import { renderQuickReplyPicker } from './quick-reply-views.js';
@@ -105,7 +106,7 @@ function inboxList({ actor, state, view, matches, scoped, tab, selected, departm
       <span class="inbox-results-count" role="status">
         <span aria-hidden="true">${count.format(matches.length)}</span><span class="sr-only">${conversationCount(matches.length)}</span>
       </span>
-      <div class="inbox-mobile-tools"><button type="button" class="icon-button notification" data-action="modal" data-modal="notifications" aria-label="${unread ? `Ver notificações, ${unread} não lidas` : 'Ver notificações'}">${icon('bell', 21)}${unread ? `<small class="header-unread" aria-hidden="true">${unread > 9 ? '9+' : unread}</small>` : ''}</button><button type="button" class="inbox-account" data-action="modal" data-modal="profile" aria-label="Minha conta: ${esc(actor.name)}">${avatar(actor.name, 34, actor.avatarUrl)}</button></div>
+      <div class="inbox-mobile-tools"><button type="button" class="icon-button notification" data-action="modal" data-modal="notifications" aria-label="${unread ? `Ver notificações, ${unread} não lidas` : 'Ver notificações'}">${icon('bell', 21)}${unread ? `<small class="header-unread" aria-hidden="true">${unread > 9 ? '9+' : unread}</small>` : ''}</button><button type="button" class="inbox-account" data-action="modal" data-modal="profile" aria-label="Minha conta: ${esc(actor.name)}">${accountAvatar(actor.name, 34, actor.avatarUrl)}</button></div>
     </div>
     <div class="inbox-filters">
       <div class="inbox-search-row">
