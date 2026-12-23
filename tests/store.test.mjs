@@ -553,6 +553,50 @@ test('commits one claim when two accounts compete for the same waiting conversat
   assert.equal(detail.messages.filter((message) => message.text.includes('atribuído')).length, 1);
 });
 
+test('Reception backups can claim an operational conversation once without receiving automatic assignments', async () => {
+  let now = Date.parse('2026-12-20T13:00:00Z');
+  const db = firestoreFixture();
+  const store = createStore(db, { now: () => now });
+  await store.init(bootstrap);
+  await store.configureChannelMode('observe');
+  await store.act('system', inbound('wamid.reception-observed'));
+  const [observed] = (await store.read(bootstrap.id)).conversations;
+  now += 60_000;
+  await store.configureChannelMode('active');
+  for (const [id, number] of [['backup-a', '1'], ['backup-b', '2']]) {
+    await store.act(bootstrap.id, { type: 'saveUser', user: {
+      id, name: id, email: `${id}@example.test`, role: 'agent', status: 'available',
+      departmentIds: ['exames'], receptionBackup: true,
+    } }, { allowCreateWithId: true });
+    await store.setPasswordChanged(id);
+    const session = number.repeat(64);
+    await store.registerSession(id, session, new Date(now + 60_000).toISOString());
+    await store.renewPresence(id, session);
+  }
+  const phone = '5564900000042';
+  await store.act('system', inbound('wamid.reception-current', {
+    recipient: phone, phone, optionId: 'menu-recepcao',
+  }));
+  const waiting = (await store.read(bootstrap.id)).conversations.find(item => item.recipient === phone);
+  assert.equal(waiting.status, 'queued');
+  assert.equal(waiting.agentId, null);
+  await assert.rejects(store.readConversation('backup-a', observed.id), { status: 404 });
+  await assert.rejects(store.act('backup-a', { type: 'claim', id: observed.id }), { status: 404 });
+  assert.equal((await store.readConversation('backup-a', waiting.id)).status, 'queued');
+
+  const outcomes = await Promise.allSettled(['backup-a', 'backup-b'].map(id =>
+    store.act(id, { type: 'claim', id: waiting.id })));
+  assert.equal(outcomes.filter(item => item.status === 'fulfilled').length, 1);
+  const detail = await store.readConversation(bootstrap.id, waiting.id);
+  const winner = detail.agentId;
+  const other = winner === 'backup-a' ? 'backup-b' : 'backup-a';
+  assert.equal(detail.status, 'active');
+  await assert.rejects(store.readConversation(other, waiting.id), { status: 404 });
+  await store.act(bootstrap.id, { type: 'saveUser', user: { id: winner, receptionBackup: false } });
+  assert.equal((await store.readConversation(bootstrap.id, waiting.id)).status, 'queued');
+  await assert.rejects(store.readConversation(winner, waiting.id), { status: 404 });
+});
+
 test('two administrators cannot take over the same assignment from a stale view', async () => {
   const db = firestoreFixture();
   const store = createStore(db);

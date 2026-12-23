@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { applyAction, can, dispatchAvailable, getVisibleConversations, getVisibleLeads, initialState, isObservedEntry } from '../src/operations.js';
+import { applyAction, can, canSupportReception, dispatchAvailable, getVisibleConversations, getVisibleLeads, initialState, isObservedEntry } from '../src/operations.js';
 import { normalizeInboundMedia } from './whatsapp.mjs';
 import { applyAutomationAction, attachLeadClassification, classifyText, normalizeAutomation } from '../src/automation.js';
 import { applyQuickReplyAction } from '../src/quick-replies.js';
@@ -397,7 +397,7 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
       const actor = requireSession(documentData(actorSnapshot));
       if (sessionId) requireRegistered(await transaction.get(sessionRef(sessionId)), actorId);
       const item = documentData(itemSnapshot);
-      if (!item || !getVisibleConversations({ currentUserId: actorId, users: [actor], conversations: [item] }).length) {
+      if (!await canReadConversation(transaction, actor, item)) {
         throw new StoreError('not_found', 404, 'Atendimento indisponível.');
       }
       const messages = (await rows(transaction, ref.collection('messages').orderBy('sequence'))).sort(compareMessages);
@@ -409,6 +409,19 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
     }, { readOnly: true });
   }
 
+  async function canReadConversation(transaction, actor, item) {
+    if (!item) return false;
+    const visibility = { currentUserId: actor.id, users: [actor], conversations: [item] };
+    if (item.status === 'queued' && canSupportReception(actor, item.departmentId) && !actor.departmentIds.includes(item.departmentId)) {
+      const [channel, department] = await Promise.all([
+        transaction.get(meta), transaction.get(departments.doc(item.departmentId)),
+      ]);
+      visibility.whatsappChannel = requireMetadata(channel).whatsappChannel;
+      visibility.departments = [documentData(department)].filter(Boolean);
+    }
+    return getVisibleConversations(visibility).length > 0;
+  }
+
   async function readMedia(actorId, conversationId, messageId, { sessionId } = {}) {
     const actorRef = profileRef(actorId);
     if (!validId(conversationId) || !validId(messageId)) throw new StoreError('not_found', 404, 'Anexo indisponível.');
@@ -418,7 +431,7 @@ export function createStore(db, { now: clock = Date.now, presenceMs = 120_000, r
       const actor = requireSession(documentData(actorSnapshot));
       if (sessionId) requireRegistered(await transaction.get(sessionRef(sessionId)), actorId);
       const item = documentData(itemSnapshot);
-      if (!item || !getVisibleConversations({ currentUserId: actorId, users: [actor], conversations: [item] }).length) {
+      if (!await canReadConversation(transaction, actor, item)) {
         throw new StoreError('not_found', 404, 'Anexo indisponível.');
       }
       const message = documentData(await transaction.get(ref.collection('messages').doc(messageId)));

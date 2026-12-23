@@ -1,5 +1,5 @@
 
-import { currentUser, getVisibleConversations, can, isObservedEntry } from './operations.js';
+import { currentUser, getVisibleConversations, can, canClaimQueue, canSupportReception, isObservedEntry } from './operations.js';
 import { accountAvatar } from './account-profile.js';
 import { icon, icon3d, esc, avatar, selectOptions, fmtDate, fmtTime, wizardForm } from './ui.js';
 import { departmentMark, sectionMark, visualMark } from './page-identity.js';
@@ -89,7 +89,8 @@ function inboxList({ actor, state, view, matches, scoped, tab, selected, departm
   for (const item of scoped) if (Object.hasOwn(statuses, item.status)) counts[item.status]++;
   const observing = state.whatsapp?.mode === 'observe';
   const departments = state.departments.filter((department) =>
-    actor?.role === 'admin' || actor?.departmentIds.includes(department.id));
+    actor.role === 'admin' || actor.departmentIds.includes(department.id)
+    || (department.active && canSupportReception(actor, department.id)));
   const allDepartments = { id: '', name: 'Todos os departamentos' };
   const options = [allDepartments, ...departments];
   const activeDepartment = departments.find(department => department.id === view.department) ?? allDepartments;
@@ -228,7 +229,7 @@ function inboxConversation({ state, actor, selected, visible, departmentById, to
   const canOperate = can(state, 'operate') && selected.status === 'active' && (actor.role !== 'agent' || selected.agentId === actor.id);
   const mayTakeOver = can(state, 'takeOver') && selected.status === 'active' && selected.agentId !== actor.id;
   const eligible = selected.status === 'queued' && actor.role !== 'admin' && actor.status === 'available'
-    && actor.departmentIds.includes(selected.departmentId);
+    && canClaimQueue(state, actor, selected);
   const capacity = state.settings.routing === 'fifo' ? 1 : Math.min(actor.capacity ?? state.settings.capacity, state.settings.capacity);
   const atCapacity = eligible && visible.filter((item) => item.status === 'active' && item.agentId === actor.id).length >= capacity;
   const mayClaim = (eligible && !atCapacity) || (selected.status === 'queued' && actor.role === 'admin');

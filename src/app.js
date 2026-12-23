@@ -906,6 +906,7 @@ function acceptProductionState(next) {
   const oldActor = previous && currentUser(previous);
   const newActor = currentUser(state);
   const accessChanged = oldActor && (!sameActor || oldActor.role !== newActor.role || next.mustChangePassword
+    || Boolean(oldActor.receptionBackup) !== Boolean(newActor.receptionBackup)
     || JSON.stringify(oldActor.departmentIds) !== JSON.stringify(newActor.departmentIds));
   if (accessChanged) {
     clearAdminSession();
@@ -1952,7 +1953,13 @@ document.addEventListener('submit', async e => {
     profile: async () => { await update({type:'switchUser',id}); switchProfile = true; return 'Perfil de demonstração atualizado.'; },
     presence: async () => { await update({type:'setPresence',status:v.status}); return 'Disponibilidade atualizada.'; },
     'profile-theme': async () => { await changeTheme(v.theme); return 'Tema do perfil atualizado.'; },
-    user: async () => { await update({type:'saveUser',user:{...v,capacity:v.capacity ? Number(v.capacity) : undefined,active:v.active === 'true',departmentIds:fd.getAll('departmentIds')}}); return 'Usuário salvo.'; },
+    user: async () => {
+      await update({ type: 'saveUser', user: {
+        ...v, capacity: v.capacity ? Number(v.capacity) : undefined, active: v.active === 'true',
+        departmentIds: fd.getAll('departmentIds'), receptionBackup: fd.has('receptionBackup'),
+      } });
+      return 'Usuário salvo.';
+    },
     department: async () => { await update({type:'saveDepartment',department:{...v,active:v.active === 'true'}}); return 'Departamento salvo.'; },
     category: async () => { await update({type:'saveCategory',category:{...v,active:v.active === 'true'}}); return 'Motivo salvo.'; },
     flow: async () => { const ids=fd.getAll('optionId'), departments=fd.getAll('optionDepartmentId'); await update({type:'saveFlow',flow:{welcome:v.welcome,afterHours:v.afterHours,fallbackDepartmentId:v.fallbackDepartmentId,options:fd.getAll('optionLabel').map((label,i) => ({id:ids[i],label,departmentId:departments[i]}))}}); return 'Fluxo de pré-atendimento salvo.'; },

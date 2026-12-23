@@ -182,7 +182,7 @@ function team(state, { filters }) {
     return [
       person(user.name, user.email, accountAvatar(user.name, 34, user.avatarUrl)),
       badge(...roles[user.role].slice(0, 2)),
-      `<div class="admin-department-tags">${departments || (user.role === 'admin' ? '<span>Todos os departamentos</span>' : '—')}</div>`,
+      `<div class="admin-department-tags">${departments || (user.role === 'admin' ? '<span>Todos os departamentos</span>' : '—')}${user.receptionBackup ? '<span>Apoio à Recepção</span>' : ''}</div>`,
       user.active ? badge(...presence[user.status]) : badge('Acesso suspenso', 'red'),
       user.role === 'admin' ? '<span class="admin-muted">—</span>' : `<div class="admin-workload"><span><strong>${assigned}</strong> / ${capacity} <small>em curso</small></span><span class="admin-workload-track" aria-hidden="true"><i style="--workload:${Math.min(100, assigned / Math.max(1, capacity) * 100)}%"></i></span></div>`,
       modalButton('Editar', 'edit', 'user', user.id),
@@ -659,7 +659,10 @@ function userModal(state, id) {
       ${field('Perfil', `<select name="role" required>${selectOptions(roleOptions, user?.role ?? 'agent')}</select>`)}
       ${field('Acesso à plataforma', `<select name="active">${selectOptions(yesNo, String(user?.active ?? true))}</select>`)}
     </div>
-    <fieldset class="admin-checklist"><legend>Departamentos</legend>${checkboxes || '<p>Nenhum departamento disponível.</p>'}</fieldset><p class="process-field-hint">Atendentes e supervisores com acesso ativo precisam de pelo menos um departamento ativo.</p>`],
+    <fieldset class="admin-checklist"><legend>Departamentos</legend>${checkboxes || '<p>Nenhum departamento disponível.</p>'}</fieldset>
+    <label class="admin-check"><input name="receptionBackup" type="checkbox"${user?.receptionBackup ? ' checked' : ''}>
+      <span>Apoio à Recepção</span></label>
+    <p class="process-field-hint">Atendentes com apoio podem assumir a fila da Recepção manualmente.</p>`],
     ['Disponibilidade e capacidade', `<div class="form-grid">
       ${field('Presença', `<select name="status" required>${selectOptions(presenceOptions, user?.status ?? 'offline')}</select>`)}
       ${field('Capacidade simultânea', `<input name="capacity" type="number" min="1" max="20" placeholder="${state.settings.capacity}" value="${user?.capacity ?? ''}">`, 'Novos usuários recebem o limite do hospital como valor inicial.')}

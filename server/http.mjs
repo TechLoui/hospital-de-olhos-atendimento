@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
-import { can, currentUser, getVisibleConversations, getVisibleLeads } from '../src/operations.js';
+import { can, canSupportReception, currentUser, getVisibleConversations, getVisibleLeads } from '../src/operations.js';
 import { HttpError, normalizeEmail, sessionMs } from './accounts.mjs';
 import { normalizeAutomation } from '../src/automation.js';
 import { visibleQuickReplies } from '../src/quick-replies.js';
@@ -101,7 +101,8 @@ function userFacingState(state, whatsappConfigured) {
       settings: {},
     };
   }
-  const departmentScope = actor.role === 'admin' ? state.departments : state.departments.filter(d => actor.departmentIds.includes(d.id));
+  const departmentScope = actor.role === 'admin' ? state.departments : state.departments.filter(d =>
+    actor.departmentIds.includes(d.id) || (d.active && canSupportReception(actor, d.id)));
   const conversations = getVisibleConversations(state).map(item => {
     const { recipient, intakeOptionId, ...visible } = item;
     return visible;
@@ -231,6 +232,7 @@ function cleanAction(input) {
         active: boolean(user.active),
         capacity: user.capacity == null ? undefined : integer(user.capacity),
         departmentIds: user.departmentIds.map(id),
+        receptionBackup: user.receptionBackup === undefined ? undefined : boolean(user.receptionBackup),
         initialPassword: user.id ? undefined : string(user.initialPassword, 128, true),
       } };
     }

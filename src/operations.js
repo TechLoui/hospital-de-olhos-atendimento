@@ -59,17 +59,27 @@ function inDepartment(user, departmentId) {
   return user.role === 'admin' || user.departmentIds.includes(departmentId);
 }
 
-function canSeeConversation(user, conversation) {
+export function canSupportReception(user, departmentId) {
+  return user.role === 'agent' && user.receptionBackup === true && departmentId === 'recepcao';
+}
+
+export function canClaimQueue(state, user, conversation) {
+  return inDepartment(user, conversation.departmentId)
+    || (canSupportReception(user, conversation.departmentId)
+      && Boolean(activeDepartment(state, conversation.departmentId)) && !isObservedEntry(state, conversation));
+}
+
+function canSeeConversation(state, user, conversation) {
   if (user.role === 'agent') {
     return conversation.agentId === user.id
-      || (conversation.status === 'queued' && inDepartment(user, conversation.departmentId));
+      || (conversation.status === 'queued' && canClaimQueue(state, user, conversation));
   }
   return inDepartment(user, conversation.departmentId);
 }
 
 export function getVisibleConversations(state) {
   const user = currentUser(state);
-  return user ? state.conversations.filter((conversation) => canSeeConversation(user, conversation)) : [];
+  return user ? state.conversations.filter((conversation) => canSeeConversation(state, user, conversation)) : [];
 }
 
 export function isObservedEntry(state, conversation) {
@@ -209,8 +219,8 @@ function claim(state, action, at) {
   const conversation = findConversation(state, action.id, 'queued');
   const user = currentUser(state);
   if (user.role !== 'admin') {
-    if (!inDepartment(user, conversation.departmentId) || user.status !== 'available') {
-      fail('Fique disponível para assumir um atendimento do seu departamento.');
+    if (!canClaimQueue(state, user, conversation) || user.status !== 'available') {
+      fail('Fique disponível para assumir um atendimento de uma fila que você pode acessar.');
     }
     if (activeLoad(state, user.id) >= agentCapacity(state, user)) fail('Você atingiu o limite de atendimentos simultâneos.');
   }
@@ -292,6 +302,7 @@ function saveUser(state, draft, at, allowCreateWithId) {
   const status = draft.status ?? previous?.status ?? 'offline';
   const active = draft.active ?? previous?.active ?? true;
   const departmentIds = [...new Set(draft.departmentIds ?? previous?.departmentIds ?? [])];
+  const receptionBackup = role === 'agent' && active && (draft.receptionBackup ?? previous?.receptionBackup) === true;
   const requestedCapacity = draft.capacity === '' ? undefined : draft.capacity;
   const capacity = positiveInteger(requestedCapacity ?? previous?.capacity ?? state.settings.capacity, 20, 'Informe uma capacidade entre 1 e 20.');
   if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail('Informe nome e e-mail válidos.');
@@ -311,6 +322,7 @@ function saveUser(state, draft, at, allowCreateWithId) {
   const user = {
     id: previous?.id ?? (allowCreateWithId ? draft.id : uid()),
     name, email, role, status, active, departmentIds, capacity,
+    ...(receptionBackup && { receptionBackup }),
     ...preferences,
     ...(allowCreateWithId ? { mustChangePassword: true } : {}),
   };
@@ -319,7 +331,7 @@ function saveUser(state, draft, at, allowCreateWithId) {
   record(state, `${name}: usuário ${previous ? 'atualizado' : 'criado'}.`, at);
   for (const conversation of state.conversations) {
     if (conversation.status === 'active' && conversation.agentId === user.id
-      && (!user.active || !inDepartment(user, conversation.departmentId))) {
+      && (!user.active || !(inDepartment(user, conversation.departmentId) || canSupportReception(user, conversation.departmentId)))) {
       requeue(conversation, at);
       systemMessage(conversation, 'Atendimento devolvido à fila após atualização da equipe.', at);
       record(state, `${conversation.name}: atendimento devolvido à fila.`, at, 'system');
