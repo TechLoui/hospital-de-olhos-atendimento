@@ -45,7 +45,16 @@ export function createClassifier({ env = process.env, fetchImpl = globalThis.fet
   const model = env.DEEPSEEK_MODEL;
   const apiKey = env.DEEPSEEK_API_KEY;
   async function requestJson(messages, maxTokens = 300) {
-    const body = JSON.stringify({ model, temperature: 0, stream: false, max_tokens: maxTokens, response_format: { type: 'json_object' }, messages });
+    const body = JSON.stringify({
+      model,
+      temperature: 0,
+      stream: false,
+      max_tokens: maxTokens,
+      // Keep the short completion budget available for JSON output.
+      thinking: { type: 'disabled' },
+      response_format: { type: 'json_object' },
+      messages,
+    });
     if (Buffer.byteLength(body, 'utf8') > 32 * 1024) return null;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);

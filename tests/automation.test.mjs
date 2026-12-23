@@ -113,6 +113,7 @@ test('DeepSeek uses fixed HTTPS JSON request and bounded sanitized utterance wit
   assert.equal(request.url, 'https://api.deepseek.com/chat/completions');
   assert.equal(request.options.redirect, 'error');
   assert.deepEqual(request.body.response_format, { type: 'json_object' });
+  assert.deepEqual(request.body.thinking, { type: 'disabled' });
   assert.equal(request.body.temperature, 0);
   assert.equal(request.body.stream, false);
   assert.equal(request.body.max_tokens, 300);
